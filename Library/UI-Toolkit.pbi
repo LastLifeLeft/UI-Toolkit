@@ -92,6 +92,8 @@
 		#Attribute_Tree_ScreenRow				; Tree item: which drawn row it is, -1 when folded away (read only)
 		#Attribute_PropertyBox_FontSize			; #PropertyBox_Font row: point size (read/write)
 		#Attribute_PropertyBox_FontStyle		; #PropertyBox_Font row: #PB_Font_* style bits (read/write)
+		#Attribute_PropertyBox_Arrows			; PropertyBox row: a left and a right arrow at the end of its value cell, which post #EventType_PropertyBoxArrow (read/write)
+		#Attribute_PropertyBox_ArrowsEnabled	; PropertyBox row: which of its arrows can be clicked - 1 the left, 2 the right (read/write)
 		#Attribute_VerticalList_HoverRow		; VerticalList gadget: the row under the pointer, -1 for none (read only)
 		#Attribute_PropertyBox_EditRow			; PropertyBox gadget: the row the open editor is on, -1 for none (read only)
 		
@@ -157,6 +159,36 @@
 			#Attribute_MediaBlock_Line				; media block: index of the line it sits on, -1 when it is a child (read only)
 			#Attribute_MediaBlock_Tracks			; media block: bitmask of the tracks it animates, so 1 << #TimeLine_Track_X (read/write). Adding a key sets its bit, removing the last key on a track clears it.
 		CompilerEndIf
+		
+		CompilerIf Defined(EnableSequencer, #PB_Module)
+			#Attribute_Sequencer_FrameRate			; Sequencer gadget: what drags snap to, in frames per second; 0 for nothing (read/write)
+			#Attribute_Sequencer_Fitted				; Sequencer gadget: the whole duration fits the width, and goes on fitting it until the user zooms (read/write)
+			#Attribute_Sequencer_Scale				; Sequencer gadget: the zoom, in points per second; never narrower than the fit (read/write)
+			#Attribute_Sequencer_HoverItem			; Sequencer gadget: the row under the pointer, -1 for none (read only)
+			#Attribute_Sequencer_CurveMode			; Sequencer gadget: the body draws the curves it is given, in bands, rather than the rows (read/write)
+			#Attribute_Sequencer_Looping			; Sequencer gadget: its play range is drawn as looping (read/write)
+			#Attribute_Sequencer_Folded				; Sequencer item: its channels hidden (read/write)
+			#Attribute_Sequencer_ChannelCount		; Sequencer item: channels it holds (read only)
+			#Attribute_Sequencer_HasRange			; Sequencer item: shows the range SetSequencerRange gave it (read/write)
+			#Attribute_Sequencer_FlagBars			; Sequencer item: its own flags drawn as bars, each running until the next (read/write)
+			
+			#Attribute_SequencerMark_Item			; sequencer mark: index of the row it sits on (read only)
+			#Attribute_SequencerMark_Channel		; sequencer mark: its channel in that row, -1 for a flag on the row itself (read only)
+			#Attribute_SequencerMark_Selected		; sequencer mark: part of the selection (read/write)
+			#Attribute_SequencerMark_Data			; sequencer mark: the caller's own value (read/write)
+			#Attribute_SequencerMark_Color			; sequencer mark: a bar's or a flag's colour, 0 for the theme's (read/write)
+			#Attribute_SequencerMark_Period			; sequencer mark: a bar's cycle in milliseconds, ticked wherever it repeats; 0 for none (read/write)
+			#Attribute_SequencerMark_Once			; sequencer mark: the cycle plays once - ticked where it ends, the bar faint after (read/write)
+			#Attribute_SequencerMark_Length			; sequencer mark: a span's length in milliseconds - on a FlagBars row, a bar of its own length whose end drags; 0 for none (read/write)
+		CompilerEndIf
+		
+		CompilerIf Defined(EnableAssetGrid, #PB_Module)
+			#Attribute_AssetGrid_DragX				; AssetGrid gadget: where the pointer is while a drag goes on, in gadget points - usually outside it (read only)
+			#Attribute_AssetGrid_DragY
+			#Attribute_AssetGrid_DropX				; AssetGrid gadget: where the last drag was let go, in the same points (read only)
+			#Attribute_AssetGrid_DropY
+			#Attribute_AssetGrid_HoverItem			; AssetGrid gadget: the tile under the pointer, -1 for none (read only)
+		CompilerEndIf
 	EndEnumeration
 	
 	CompilerIf Defined(EnableTimeline, #PB_Module)
@@ -173,6 +205,14 @@
 		
 		#TimeLine_Track_Content = #__TimeLine_Track_Count	; the children band - it holds blocks rather than keys, but names and folds like a track
 		#__TimeLine_Band_Count = #__TimeLine_Track_Count + 1
+	CompilerEndIf
+	
+	CompilerIf Defined(EnableSequencer, #PB_Module)
+		Enumeration ; What a Sequencer channel draws its marks as
+			#Sequencer_Keys							; diamonds
+			#Sequencer_Bars							; labelled bars, each running until the next one starts
+		EndEnumeration
+		#Sequencer_Picked = 2						; SetGadgetItemState: picks a row alongside the current one
 	CompilerEndIf
 	
 	Enumeration ; Corners
@@ -342,6 +382,27 @@
 			#EventType_TimeLineKeyChange		; TimeLine: the user retimed or deleted keys
 		CompilerEndIf
 		
+		CompilerIf Defined(EnableSequencer, #PB_Module)
+			#EventType_SequencerPlayhead		; Sequencer: the user moved the playhead - EventData is where, in milliseconds
+			#EventType_SequencerSelect			; Sequencer: the user changed the mark selection
+			#EventType_SequencerMove			; Sequencer: the user dragged the selected marks to new times
+			#EventType_SequencerRange			; Sequencer: the user trimmed a row's range - EventData is that row
+			#EventType_SequencerDelete			; Sequencer: Delete was pressed; what goes is the host's call
+			#EventType_SequencerFold			; Sequencer: a row was folded or unfolded - EventData is its index
+			#EventType_SequencerCurveMove		; Sequencer: the user dragged a key on a curve - GetSequencerCurveDrag says which, and to where
+			#EventType_SequencerPlayRange		; Sequencer: the user set the play range on the ruler - GetSequencerPlayRange says where
+			#EventType_SequencerMarkLength		; Sequencer: the user dragged a span's end - EventData is the mark, its Length attribute the new length
+			#EventType_SequencerRows			; Sequencer: Ctrl+click picked a row alongside the current one, or let it go - GetGadgetItemState says which are
+		CompilerEndIf
+		
+		CompilerIf Defined(EnableAssetGrid, #PB_Module)
+			#EventType_AssetGridDrag			; AssetGrid: a tile is being dragged out - EventData is its index
+			#EventType_AssetGridDragMove		; AssetGrid: …and the pointer moved, to #Attribute_AssetGrid_DragX/Y
+			#EventType_AssetGridDrop			; AssetGrid: …and was let go, where #Attribute_AssetGrid_DropX/Y say
+			#EventType_AssetGridCancel			; AssetGrid: …or was called off, by Escape or the right button
+		CompilerEndIf
+		
+		#EventType_PropertyBoxArrow		; PropertyBox: an arrow on a row was clicked - GetGadgetState is that row, EventData -1 for the left and 1 for the right
 		#EventType_PropertyBoxEditNext	; PropertyBox plumbing: PropertyBoxEditNext posts this to itself
 		#EventType_FirstAvailableCustomValue
 	EndEnumeration	
@@ -505,6 +566,7 @@
 	Declare.i PropertyBoxEditNext(Gadget, Backwards = #False)	; Commit the open editor and move it to the next text row. #False if it could not
 	Declare.i PropertyBoxEdit(Gadget, Row)						; Open a text row's editor. #False if the row has none
 	Declare.i PropertyBoxValuePoint(Gadget, Row, *X.Integer, *Y.Integer)	; Where to click a row's value, in gadget pixels. #False if the row is not on screen
+	Declare.i SetPropertyBoxOptionImage(Gadget, Row, Option, ImageID)	; An image beside one option of a Combo row, in its list and in the cell while chosen; 0 for none
 	
 	; Tooltip
 	Declare ShowTooltip(Text.s, X, Y, *ThemeData.Theme)
@@ -569,6 +631,43 @@
 		Declare.i SelectedMediaBlockKey(Gadget, Index = 0)
 		Declare.i CountSelectedMediaBlockKeys(Gadget)
 		Declare.s GetTimeLineTrackName(Gadget, Track)
+	CompilerEndIf
+	
+	; Sequencer
+	CompilerIf Defined(EnableSequencer, #PB_Module)
+		Declare Sequencer(Gadget, x, y, Width, Height, Flags = #Default)
+		Declare.i AddSequencerChannel(Gadget, Item, Text.s, Kind = #Sequencer_Keys)		; the channel's index in its row, -1 on failure
+		Declare.i AddSequencerMark(Gadget, Item, Channel, Time.d, Text.s = "", *Data = 0)	; Channel -1 flags the row itself; the new mark, 0 on failure
+		Declare RemoveSequencerMark(Gadget, *Mark)
+		Declare.i CountSequencerMarks(Gadget, Item, Channel)
+		Declare.i GetSequencerMark(Gadget, Item, Channel, Index)		; in time order
+		Declare.d GetSequencerMarkTime(Gadget, *Mark)
+		Declare SetSequencerMarkTime(Gadget, *Mark, Time.d)
+		Declare.s GetSequencerMarkText(Gadget, *Mark)
+		Declare SetSequencerMarkText(Gadget, *Mark, Text.s)
+		Declare.i GetSequencerMarkAttribute(Gadget, *Mark, Attribute)
+		Declare SetSequencerMarkAttribute(Gadget, *Mark, Attribute, Value)
+		Declare.i SelectedSequencerMark(Gadget, Index = 0)			; the first is the one the user picked last
+		Declare.i CountSelectedSequencerMarks(Gadget)
+		Declare ClearSequencerSelection(Gadget)
+		Declare SetSequencerRange(Gadget, Item, Start.d, Finish.d)
+		Declare.i GetSequencerRange(Gadget, Item, *Start.Double, *Finish.Double)	; #False when the row shows none
+		Declare SetSequencerPlayRange(Gadget, Start.d, Finish.d)	; what plays between, on the ruler; Finish <= Start for none
+		Declare.i GetSequencerPlayRange(Gadget, *Start.Double, *Finish.Double)	; #False when there is none
+		Declare SetSequencerDuration(Gadget, Seconds.d)
+		Declare.d GetSequencerDuration(Gadget)
+		Declare SetSequencerPlayhead(Gadget, Seconds.d)
+		Declare.d GetSequencerPlayhead(Gadget)
+		Declare ClearSequencerCurves(Gadget, Note.s = "")	; the body says Note until curves come
+		Declare.i AddSequencerBand(Gadget, Text.s, Unit.s = "")	; a strip of the body with its own value axis: its index, -1 on failure
+		Declare.i AddSequencerCurve(Gadget, Band, Text.s, Color, From.d, Interval.d, Count, *Samples)	; Text names it in its band's legend; Count doubles at *Samples, Interval seconds apart: its index, -1 on failure
+		Declare AddSequencerCurvePoint(Gadget, Curve, Time.d, Value.d, *Data)	; a key on the curve, which picks the mark with the same *Data
+		Declare.i GetSequencerCurveDrag(Gadget, *Time.Double, *Value.Double, *Curve.Integer)	; the *Data of the key the last drag let go, and where
+	CompilerEndIf
+	
+	; AssetGrid
+	CompilerIf Defined(EnableAssetGrid, #PB_Module)
+		Declare AssetGrid(Gadget, x, y, Width, Height, Flags = #Default)
 	CompilerEndIf
 	
 	; LayerList
@@ -2635,6 +2734,8 @@ Module UITK
 	; gdk_pixbuf_get_width/height moved into the consolidated Linux ImportC at the top
 	; of Module UITK (alongside g_signal_connect_data and the Phase-4 GTK surface).
 	
+	Global NewMap SvgIconSize.l()	; an SVG icon's size in points, by handle: on a scaled screen it is rendered finer than that
+	
 	Procedure UITK_GetImageSize(ImageHandle, *bmp.UITK_BitmapInfo)
 		*bmp\bmWidth  = 0
 		*bmp\bmHeight = 0
@@ -2644,6 +2745,14 @@ Module UITK
 			GetObject_(ImageHandle, SizeOf(BITMAP), @wbmp)
 			*bmp\bmWidth  = wbmp\bmWidth
 			*bmp\bmHeight = wbmp\bmHeight
+			If MapSize(SvgIconSize()) And FindMapElement(SvgIconSize(), Str(ImageHandle))
+				If wbmp\bmWidth = Round(SvgIconSize() * DesktopResolutionX(), #PB_Round_Nearest)	; else the handle went to another bitmap
+					*bmp\bmWidth  = SvgIconSize()
+					*bmp\bmHeight = SvgIconSize()
+				Else
+					DeleteMapElement(SvgIconSize())
+				EndIf
+			EndIf
 		CompilerElseIf #PB_Compiler_OS = #PB_OS_MacOS
 			Protected Size.NSSize		; ImageID is an NSImage*
 			CocoaMessage(@Size, ImageHandle, "size")
@@ -2656,9 +2765,23 @@ Module UITK
 		CompilerEndIf
 	EndProcedure
 	
+	Procedure DrawImageInPoints(ImageID, Alpha = 255)	; at UITK_GetImageSize's size, so an SVG icon stays sharp on a scaled screen
+		CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+			Protected Size.UITK_BitmapInfo
+			UITK_GetImageSize(ImageID, @Size)
+			DrawVectorImage(ImageID, Alpha, Size\bmWidth, Size\bmHeight)
+		CompilerElse
+			DrawVectorImage(ImageID, Alpha)
+		CompilerEndIf
+	EndProcedure
+	
 	Procedure RenderSvgIcon(Svg.s, Size, Color)
-		Protected Result, Pos, ViewBox.s, Path.s
+		Protected Result, Pos, ViewBox.s, Path.s, Pixels = Size
 		Protected VbX.f, VbY.f, VbW.f = 24, VbH.f = 24
+		
+		CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+			Pixels = Round(Size * DesktopResolutionX(), #PB_Round_Nearest)
+		CompilerEndIf
 		
 		If Svg
 			; viewBox="minX minY width height" - Material Symbols use "0 -960 960 960", older Material Icons "0 0 24 24".
@@ -2676,9 +2799,9 @@ Module UITK
 					Color = SetAlpha(Color, 255)
 				EndIf
 				
-				Result = CreateImage(#PB_Any, Size, Size, 32, #PB_Image_Transparent)
+				Result = CreateImage(#PB_Any, Pixels, Pixels, 32, #PB_Image_Transparent)
 				If Result And StartVectorDrawing(ImageVectorOutput(Result))
-					ScaleCoordinates(Size / VbW, Size / VbH)
+					ScaleCoordinates(Pixels / VbW, Pixels / VbH)
 					TranslateCoordinates(-VbX, -VbY)
 					
 					Pos = FindString(Svg, " d=" + Chr(34))
@@ -2691,6 +2814,9 @@ Module UITK
 					VectorSourceColor(Color)
 					FillPath(#PB_Path_Winding)
 					StopVectorDrawing()
+					If Pixels <> Size
+						SvgIconSize(Str(ImageID(Result))) = Size
+					EndIf
 				ElseIf Result
 					FreeImage(Result)
 					Result = 0
@@ -2903,7 +3029,7 @@ Module UITK
 		
 		If *TextData\Image
 			MovePathCursor(X + *TextData\ImageX, Y + *TextData\ImageY, #PB_Path_Default)
-			DrawVectorImage(*TextData\Image, Alpha)
+			DrawImageInPoints(*TextData\Image, Alpha)
 		EndIf
 		
 	EndProcedure
@@ -7563,7 +7689,7 @@ Module UITK
 		
 		If *Item\imageID
 			MovePathCursor(X + *Item\ImageX, Y + *Item\ImageY)
-			DrawVectorImage(*Item\imageID)
+			DrawImageInPoints(*Item\imageID)
 		EndIf
 		
 		DrawVectorTextBlock(@*Item\Text, X, Y)
@@ -9475,7 +9601,7 @@ Module UITK
 		Protected TextHeight = Height - *Item\Text\Height
 		With *Item
 			MovePathCursor(X + \ImageX, Y + \ImageY)
-			DrawVectorImage(\ImageID)
+			DrawImageInPoints(\ImageID)
 			
 			DrawVectorTextBlock(@\Text, X, Y + TextHeight + 2)
 			
@@ -10041,6 +10167,7 @@ Module UITK
 	#PropertyBox_ValueMargin = 4			; horizontal inset of the value cell from the divider and the right edge
 	#PropertyBox_CellInset = 3				; vertical inset of the checkbox / colour swatch inside a row
 	#PropertyBox_FontEllipsisWidth = 14		; space kept clear at the right of a Font row for its "..."
+	#PropertyBox_ArrowWidth = 16			; each of a row's two arrows, at the right end of its value cell
 	
 	Structure PropertyBox_Item
 		Text.Text							; label (left column)
@@ -10051,6 +10178,9 @@ Module UITK
 		FontName.s							; Font: family, kept apart from Value's "name, size" display text
 		FontSize.l							; Font: point size
 		FontStyle.l							; Font: #PB_Font_* bits
+		Arrows.b							; the left and right arrows at the end of the value cell
+		ArrowsEnabled.b						; which of them can be clicked: 1 the left, 2 the right
+		Map OptionImage.i()					; Combo: an image beside an option, by its index
 	EndStructure
 	
 	Structure PropertyBoxData Extends GadgetData
@@ -10069,6 +10199,8 @@ Module UITK
 		ColorPopupWindow.i					; shared popup for Color cells (borderless window + ColorPicker)
 		ColorPopupPicker.i
 		PopupItem.l							; row a popup is currently editing
+		*ArrowItem.PropertyBox_Item			; the row whose arrow is under the pointer
+		ArrowSide.l							; and which: -1 the left, 1 the right, 0 none
 		*ScrollBar.ScrollBarData
 		List Items.PropertyBox_Item()
 	EndStructure
@@ -10079,11 +10211,56 @@ Module UITK
 		ProcedureReturn *GadgetData\Width - *GadgetData\ColumnWidth - *GadgetData\MarginWidth - #PropertyBox_ValueMargin * 2 - (Bool(*GadgetData\VisibleScrollBar) * #VerticalList_ToolbarThickness)
 	EndProcedure
 	
+	Procedure PropertyBox_ItemValueWidth(*GadgetData.PropertyBoxData, *Item.PropertyBox_Item)	; the value cell less the row's arrows
+		ProcedureReturn PropertyBox_ValueWidth(*GadgetData) - Bool(*Item\Arrows) * #PropertyBox_ArrowWidth * 2
+	EndProcedure
+	
+	Procedure PropertyBox_ArrowAt(*GadgetData.PropertyBoxData, *Item.PropertyBox_Item, X)	; -1 or 1 for the row's arrow at X, 0 for none
+		Protected Right
+		
+		With *GadgetData
+			If *Item\Arrows
+				Right = \OriginX + \MarginWidth + \ColumnWidth + #PropertyBox_ValueMargin + PropertyBox_ValueWidth(*GadgetData)
+				If X >= Right - #PropertyBox_ArrowWidth * 2 And X < Right + #PropertyBox_ValueMargin
+					If X < Right - #PropertyBox_ArrowWidth
+						ProcedureReturn -1
+					EndIf
+					ProcedureReturn 1
+				EndIf
+			EndIf
+		EndWith
+	EndProcedure
+	
+	Procedure PropertyBox_DrawArrows(*GadgetData.PropertyBoxData, *Item.PropertyBox_Item, X, Y)
+		Protected Side, Center.d, Middle.d = Y + *GadgetData\ItemHeight * 0.5
+		
+		With *GadgetData
+			For Side = -1 To 1 Step 2
+				Center = X + #PropertyBox_ArrowWidth * (0.5 + Bool(Side > 0))
+				If *Item\ArrowsEnabled & (1 << Bool(Side > 0)) = 0
+					VectorSourceColor(\ThemeData\TextColor[#Disabled])
+				ElseIf \ArrowItem = *Item And \ArrowSide = Side
+					AddPathRoundedBox(Center - #PropertyBox_ArrowWidth * 0.5 + 1, Y + #PropertyBox_CellInset, #PropertyBox_ArrowWidth - 2, \ItemHeight - #PropertyBox_CellInset * 2, 2)
+					VectorSourceColor(\ThemeData\ShadeColor[#Hot])
+					FillPath()
+					VectorSourceColor(\ThemeData\TextColor[#Hot])
+				Else
+					VectorSourceColor(\ThemeData\TextColor[#Cold])
+				EndIf
+				MovePathCursor(Center - 2.5 * Side, Middle - 4)
+				AddPathLine(Center + 2.5 * Side, Middle)
+				AddPathLine(Center - 2.5 * Side, Middle + 4)
+				ClosePath()
+				FillPath()
+			Next
+		EndWith
+	EndProcedure
+	
 	Procedure PropertyBox_PrepareValue(*GadgetData.PropertyBoxData, *Item.PropertyBox_Item)
 		With *Item
 			\Value\FontID = *GadgetData\TextBlock\FontID
 			\Value\Height = *GadgetData\ItemHeight
-			\Value\Width = PropertyBox_ValueWidth(*GadgetData)
+			\Value\Width = PropertyBox_ItemValueWidth(*GadgetData, *Item)
 			
 			; A font summary can be long ("Georgia, 18 Bold Italic"), so keep it clear of the
 			; ellipsis rather than letting it run underneath.
@@ -10097,6 +10274,10 @@ Module UITK
 			; display their own text verbatim.
 			If \Type = #PropertyBox_Combo
 				\Value\OriginalText = StringField(\Options, \State + 1, #LF$)
+				\Value\Image = 0
+				If FindMapElement(\OptionImage(), Str(\State))
+					\Value\Image = \OptionImage()
+				EndIf
 			ElseIf \Type = #PropertyBox_Font
 				If \FontName
 					\Value\OriginalText = \FontName + ", " + Str(\FontSize)
@@ -10145,7 +10326,7 @@ Module UITK
 					EndIf
 					;}
 				Case #PropertyBox_Color ;{ Swatch filling the value cell
-					AddPathRoundedBox(ValueX, CellY, PropertyBox_ValueWidth(*GadgetData), CellSize, 2)
+					AddPathRoundedBox(ValueX, CellY, PropertyBox_ItemValueWidth(*GadgetData, *Item), CellSize, 2)
 					VectorSourceColor(SetAlpha(*Item\State, 255))
 					FillPath(#PB_Path_Preserve)
 					VectorSourceColor(\ThemeData\LineColor[#Cold])
@@ -10156,7 +10337,7 @@ Module UITK
 					DrawVectorTextBlock(@*Item\Value, ValueX, Y - 2)
 					
 					Center = Y + *GadgetData\ItemHeight * 0.5
-					MovePathCursor(ValueX + PropertyBox_ValueWidth(*GadgetData) - 8, Center - 2)
+					MovePathCursor(ValueX + PropertyBox_ItemValueWidth(*GadgetData, *Item) - 8, Center - 2)
 					AddPathLine(6, 0, #PB_Path_Relative)
 					AddPathLine(-3, 4, #PB_Path_Relative)
 					ClosePath()
@@ -10167,9 +10348,9 @@ Module UITK
 					DrawVectorTextBlock(@*Item\Value, ValueX, Y - 2)
 					
 					Center = Y + *GadgetData\ItemHeight * 0.5
-					AddPathCircle(ValueX + PropertyBox_ValueWidth(*GadgetData) - 9, Center + 1, 1)
-					AddPathCircle(ValueX + PropertyBox_ValueWidth(*GadgetData) - 5, Center + 1, 1)
-					AddPathCircle(ValueX + PropertyBox_ValueWidth(*GadgetData) - 1, Center + 1, 1)
+					AddPathCircle(ValueX + PropertyBox_ItemValueWidth(*GadgetData, *Item) - 9, Center + 1, 1)
+					AddPathCircle(ValueX + PropertyBox_ItemValueWidth(*GadgetData, *Item) - 5, Center + 1, 1)
+					AddPathCircle(ValueX + PropertyBox_ItemValueWidth(*GadgetData, *Item) - 1, Center + 1, 1)
 					FillPath()
 					;}
 				Default ;{ Text / TextNumerical
@@ -10177,6 +10358,10 @@ Module UITK
 					DrawVectorTextBlock(@*Item\Value, ValueX, Y - 2)
 					;}
 			EndSelect
+			
+			If *Item\Arrows
+				PropertyBox_DrawArrows(*GadgetData, *Item, ValueX + PropertyBox_ItemValueWidth(*GadgetData, *Item), Y)
+			EndIf
 			
 			VectorSourceColor(\ThemeData\TextColor[#Cold])
 		EndWith
@@ -10241,7 +10426,7 @@ Module UITK
 		EndWith
 	EndProcedure
 	
-	; Font rows keep their size and style here; every other row type ignores these.
+	; Font rows keep their size and style here, and any row its arrows.
 	Procedure PropertyBox_GetItemAttribute(*this.PB_Gadget, Position.l, Attribute.l)
 		Protected *GadgetData.PropertyBoxData = *this\vt
 		
@@ -10254,6 +10439,10 @@ Module UITK
 						ProcedureReturn \Items()\FontSize
 					Case #Attribute_PropertyBox_FontStyle
 						ProcedureReturn \Items()\FontStyle
+					Case #Attribute_PropertyBox_Arrows
+						ProcedureReturn \Items()\Arrows
+					Case #Attribute_PropertyBox_ArrowsEnabled
+						ProcedureReturn \Items()\ArrowsEnabled
 				EndSelect
 			EndIf
 		EndWith
@@ -10274,6 +10463,10 @@ Module UITK
 						*Item\FontSize = Value
 					Case #Attribute_PropertyBox_FontStyle
 						*Item\FontStyle = Value
+					Case #Attribute_PropertyBox_Arrows
+						*Item\Arrows = Bool(Value)
+					Case #Attribute_PropertyBox_ArrowsEnabled
+						*Item\ArrowsEnabled = Value & 3
 					Default
 						ProcedureReturn
 				EndSelect
@@ -10463,7 +10656,7 @@ Module UITK
 			ScrollOffset = Bool(\VisibleScrollBar) * \ScrollBar\State
 			\String\OriginX = \OriginX + \MarginWidth + \ColumnWidth + #PropertyBox_ValueMargin
 			\String\OriginY = \OriginY + \Border + ItemRow * \ItemHeight - ScrollOffset
-			\String\Width = PropertyBox_ValueWidth(*GadgetData)
+			\String\Width = PropertyBox_ItemValueWidth(*GadgetData, @\Items())
 			
 			Event\EventType = #Focus
 			\String\EventHandler(\String, Event)
@@ -10573,6 +10766,28 @@ Module UITK
 			EndIf
 			*X\i = \OriginX + \MarginWidth + \ColumnWidth + #PropertyBox_ValueMargin + PropertyBox_ValueWidth(*GadgetData) / 2
 			*Y\i = Top + \ItemHeight / 2
+		EndWith
+		ProcedureReturn #True
+	EndProcedure
+	
+	Procedure.i SetPropertyBoxOptionImage(Gadget, Row, Option, ImageID)
+		Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.PropertyBoxData
+		
+		If *this = 0
+			ProcedureReturn #False
+		EndIf
+		*GadgetData = *this\vt
+		With *GadgetData
+			If Row < 0 Or Row >= ListSize(\Items()) Or Not SelectElement(\Items(), Row) Or \Items()\Type <> #PropertyBox_Combo Or Option < 0
+				ProcedureReturn #False
+			EndIf
+			If ImageID
+				\Items()\OptionImage(Str(Option)) = ImageID
+			ElseIf FindMapElement(\Items()\OptionImage(), Str(Option))
+				DeleteMapElement(\Items()\OptionImage())
+			EndIf
+			PropertyBox_PrepareValue(*GadgetData, @\Items())
+			RedrawObject()
 		EndWith
 		ProcedureReturn #True
 	EndProcedure
@@ -10689,7 +10904,11 @@ Module UITK
 			
 			Count = CountString(\Items()\Options, #LF$) + 1
 			For Loop = 1 To Count
-				AddGadgetItem(\ComboPopupList, -1, StringField(\Items()\Options, Loop, #LF$))
+				If FindMapElement(\Items()\OptionImage(), Str(Loop - 1))
+					AddGadgetItem(\ComboPopupList, -1, StringField(\Items()\Options, Loop, #LF$), \Items()\OptionImage())
+				Else
+					AddGadgetItem(\ComboPopupList, -1, StringField(\Items()\Options, Loop, #LF$))
+				EndIf
 			Next
 			
 			If \Items()\State >= 0 And \Items()\State < Count
@@ -10816,7 +11035,7 @@ Module UITK
 	EndProcedure
 	
 	Procedure PropertyBox_EventHandler(*GadgetData.PropertyBoxData, *Event.Event)
-		Protected Redraw, ItemRow, ScrollOffset, Cursor = #PB_Cursor_Default, c
+		Protected Redraw, ItemRow, ScrollOffset, Cursor = #PB_Cursor_Default, c, Side, *Item.PropertyBox_Item
 		
 		With *GadgetData
 			ScrollOffset = Bool(\VisibleScrollBar) * \ScrollBar\State
@@ -10840,10 +11059,34 @@ Module UITK
 							If \String\EventHandler(\String, *Event) : Redraw = #True : EndIf
 						EndIf
 					EndIf
+					
+					If Not \ScrollBar\Drag And Not (\Editing And \String\Selecting) And *Event\MouseX >= \OriginX + \MarginWidth + \ColumnWidth
+						ItemRow = Floor((*Event\MouseY - \OriginY - \Border + ScrollOffset) / \ItemHeight)
+						If ItemRow >= 0 And ItemRow < ListSize(\Items())
+							SelectElement(\Items(), ItemRow)
+							Side = PropertyBox_ArrowAt(*GadgetData, @\Items(), *Event\MouseX)
+							If Side And \Items()\ArrowsEnabled & (1 << Bool(Side > 0))
+								*Item = @\Items()
+								Cursor = #PB_Cursor_Hand
+							Else
+								Side = 0
+							EndIf
+						EndIf
+					EndIf
+					If *Item <> \ArrowItem Or Side <> \ArrowSide
+						\ArrowItem = *Item
+						\ArrowSide = Side
+						Redraw = #True
+					EndIf
 					;}
 				Case #MouseLeave ;{
 					If \ScrollBar\MouseState
 						Redraw = ScrollBar_EventHandler(\ScrollBar, *Event)
+					EndIf
+					If \ArrowItem
+						\ArrowItem = #Null
+						\ArrowSide = 0
+						Redraw = #True
 					EndIf
 					;}
 				Case #LeftButtonDown ;{
@@ -10871,26 +11114,33 @@ Module UITK
 							If ItemRow >= 0 And ItemRow < ListSize(\Items())
 								SelectElement(\Items(), ItemRow)
 								\State = ItemRow
+								Side = PropertyBox_ArrowAt(*GadgetData, @\Items(), *Event\MouseX)
 								
-								Select \Items()\Type
-									Case #PropertyBox_CheckBox
-										If \Items()\State = #True
-											\Items()\State = #False
-										Else
-											\Items()\State = #True
-										EndIf
-										PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #PB_EventType_Change)
-										Redraw = #True
-									Case #PropertyBox_Text, #PropertyBox_TextNumerical
-										PropertyBox_StartEdit(*GadgetData, ItemRow)
-										Redraw = #True
-									Case #PropertyBox_Combo
-										PropertyBox_OpenComboPopup(*GadgetData, ItemRow)
-									Case #PropertyBox_Color
-										PropertyBox_OpenColorPopup(*GadgetData, ItemRow)
-									Case #PropertyBox_Font
-										PropertyBox_OpenFontRequester(*GadgetData, ItemRow)
-								EndSelect
+								If Side
+									If \Items()\ArrowsEnabled & (1 << Bool(Side > 0))
+										PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_PropertyBoxArrow, Side)
+									EndIf
+								Else
+									Select \Items()\Type
+										Case #PropertyBox_CheckBox
+											If \Items()\State = #True
+												\Items()\State = #False
+											Else
+												\Items()\State = #True
+											EndIf
+											PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #PB_EventType_Change)
+											Redraw = #True
+										Case #PropertyBox_Text, #PropertyBox_TextNumerical
+											PropertyBox_StartEdit(*GadgetData, ItemRow)
+											Redraw = #True
+										Case #PropertyBox_Combo
+											PropertyBox_OpenComboPopup(*GadgetData, ItemRow)
+										Case #PropertyBox_Color
+											PropertyBox_OpenColorPopup(*GadgetData, ItemRow)
+										Case #PropertyBox_Font
+											PropertyBox_OpenFontRequester(*GadgetData, ItemRow)
+									EndSelect
+								EndIf
 							EndIf
 						EndIf
 					EndIf
@@ -10994,6 +11244,7 @@ Module UITK
 			*NewItem\Text\Image = ImageID
 			*NewItem\Text\LineLimit = 1
 			*NewItem\Type = Flags
+			*NewItem\ArrowsEnabled = 3
 			If *NewItem\Type = #PropertyBox_Font
 				*NewItem\FontSize = 9
 			EndIf
@@ -11038,6 +11289,9 @@ Module UITK
 					HideWindow(\ColorPopupWindow, #True)
 				EndIf
 				
+				If \ArrowItem = @\Items()
+					\ArrowItem = #Null
+				EndIf
 				DeleteElement(\Items())
 				
 				\State = IndexAfterRemove(\State, Position)
@@ -11061,6 +11315,7 @@ Module UITK
 			HideWindow(\ColorPopupWindow, #True)
 			
 			ClearList(\Items())
+			\ArrowItem = #Null
 			\State = -1
 			\InternalHeight = 0
 			\ScrollBar\State = 0
@@ -12918,7 +13173,7 @@ Module UITK
 		
 		If *Item\imageID
 			MovePathCursor(X + *Item\ImageX, Y + *Item\ImageY)
-			DrawVectorImage(*Item\imageID)
+			DrawImageInPoints(*Item\imageID)
 		EndIf
 		
 		DrawVectorTextBlock(@*Item\Text, X, Y)
@@ -14424,6 +14679,14 @@ Module UITK
 	
 	CompilerIf Defined(EnableTimeline, #PB_Module)
 		IncludeFile "TimeLine.pbi"
+	CompilerEndIf
+	
+	CompilerIf Defined(EnableSequencer, #PB_Module)
+		IncludeFile "Sequencer.pbi"
+	CompilerEndIf
+	
+	CompilerIf Defined(EnableAssetGrid, #PB_Module)
+		IncludeFile "AssetGrid.pbi"
 	CompilerEndIf
 EndModule
 
