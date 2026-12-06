@@ -551,7 +551,7 @@
 	Declare SetWindowLabel(Window, Text.s)					; Title text, menu-aware; also sets the OS caption
 	Declare FlatMenu(Flags = #Default)
 	Declare AddFlatMenuItem(Menu, MenuItem, Position, Text.s, ImageID = 0, SubMenu = 0)	; Position: where it goes, -1 for the end
-	Declare RemoveFlatMenuItem(Menu, MenuItem)		; MenuItem: the ID given to AddFlatMenuItem, as PB's menu calls
+	Declare RemoveFlatMenuItem(Menu, MenuItem)											; MenuItem: the ID given to AddFlatMenuItem, as PB's menu calls
 	Declare SetFlatMenuItemText(Menu, MenuItem, Text.s)
 	Declare AddFlatMenuSeparator(Menu, Position)
 	Declare ShowFlatMenu(FlatMenu, X = -1, Y = -1)
@@ -592,7 +592,7 @@
 	Declare.i PropertyBoxEditNext(Gadget, Backwards = #False)	; Commit the open editor and move it to the next text row. #False if it could not
 	Declare.i PropertyBoxEdit(Gadget, Row)						; Open a text row's editor. #False if the row has none
 	Declare.i PropertyBoxValuePoint(Gadget, Row, *X.Integer, *Y.Integer)	; Where to click a row's value, in gadget pixels. #False if the row is not on screen
-	Declare.i SetPropertyBoxOptionImage(Gadget, Row, Option, ImageID)	; An image beside one option of a Combo row, in its list and in the cell while chosen; 0 for none
+	Declare.i SetPropertyBoxOptionImage(Gadget, Row, Option, ImageID)		; An image beside one option of a Combo row, in its list and in the cell while chosen; 0 for none
 	
 	; Tooltip
 	Declare ShowTooltip(Text.s, X, Y, *ThemeData.Theme)
@@ -678,8 +678,8 @@
 		Declare ClearSequencerSelection(Gadget)
 		Declare SetSequencerRange(Gadget, Item, Start.d, Finish.d)
 		Declare.i GetSequencerRange(Gadget, Item, *Start.Double, *Finish.Double)	; #False when the row shows none
-		Declare SetSequencerPlayRange(Gadget, Start.d, Finish.d)	; what plays between, on the ruler; Finish <= Start for none
-		Declare.i GetSequencerPlayRange(Gadget, *Start.Double, *Finish.Double)	; #False when there is none
+		Declare SetSequencerPlayRange(Gadget, Start.d, Finish.d)					; what plays between, on the ruler; Finish <= Start for none
+		Declare.i GetSequencerPlayRange(Gadget, *Start.Double, *Finish.Double)		; #False when there is none
 		Declare SetSequencerDuration(Gadget, Seconds.d)
 		Declare.d GetSequencerDuration(Gadget)
 		Declare SetSequencerPlayhead(Gadget, Seconds.d)
@@ -687,8 +687,8 @@
 		Declare ClearSequencerCurves(Gadget, Note.s = "")	; the body says Note until curves come
 		Declare.i AddSequencerBand(Gadget, Text.s, Unit.s = "")	; a strip of the body with its own value axis: its index, -1 on failure
 		Declare.i AddSequencerCurve(Gadget, Band, Text.s, Color, From.d, Interval.d, Count, *Samples)	; Text names it in its band's legend; Count doubles at *Samples, Interval seconds apart: its index, -1 on failure
-		Declare AddSequencerCurvePoint(Gadget, Curve, Time.d, Value.d, *Data)	; a key on the curve, which picks the mark with the same *Data
-		Declare.i GetSequencerCurveDrag(Gadget, *Time.Double, *Value.Double, *Curve.Integer)	; the *Data of the key the last drag let go, and where
+		Declare AddSequencerCurvePoint(Gadget, Curve, Time.d, Value.d, *Data)							; a key on the curve, which picks the mark with the same *Data
+		Declare.i GetSequencerCurveDrag(Gadget, *Time.Double, *Value.Double, *Curve.Integer)			; the *Data of the key the last drag let go, and where
 	CompilerEndIf
 	
 	; AssetGrid
@@ -1109,6 +1109,8 @@ Module UITK
 		EndIf
 	EndMacro
 	
+	Declare InheritParentColor(Gadget, *ThemeData.Theme)
+	
 	Macro CreateGadgetObject(GadgetDataType)
 		If Gadget = #PB_Any
 			Gadget = Result
@@ -1135,6 +1137,7 @@ Module UITK
 			EndIf
 		EndIf
 		CopyStructure(*GadgetData\BaseTheme, *ThemeData, Theme)
+		InheritParentColor(Gadget, *ThemeData)
 		
 		AddMapElement(GadgetHandler(), Str(GadgetID(Gadget)))
 		GadgetHandler() = Gadget
@@ -8758,11 +8761,11 @@ Module UITK
 		ProcedureReturn Result
 	EndProcedure
 	;}
-
+	
 	;{ ProgressBar
 	#ProgressBar_MarqueeDelay = 20
 	#ProgressBar_MarqueeSpeed = 0.012
-
+	
 	Structure ProgressBarData Extends GadgetData
 		Minimum.i
 		Maximum.i
@@ -8771,10 +8774,10 @@ Module UITK
 		Timer.i
 		Phase.d
 	EndStructure
-
+	
 	Procedure ProgressBar_Redraw(*GadgetData.ProgressBarData)
 		Protected Length, Thickness, Radius, Start, Size
-
+		
 		With *GadgetData
 			If \Vertical
 				Length = \Height
@@ -8784,26 +8787,26 @@ Module UITK
 				Thickness = \Height
 			EndIf
 			Radius = Min(\ThemeData\CornerRadius, Thickness * 0.5)
-
+			
 			AddPathRoundedBox(\OriginX, \OriginY, \Width, \Height, Radius)
 			ClipPath(#PB_Path_Preserve)
 			VectorSourceColor(\ThemeData\ShadeColor[#Warm])
 			FillPath()
-
+			
 			If \Marquee
 				Size = Length * 0.3
 				Start = Round(\Phase * (Length + Size), #PB_Round_Nearest) - Size
 			ElseIf \Maximum > \Minimum
 				Size = Round((\State - \Minimum) / (\Maximum - \Minimum) * Length, #PB_Round_Nearest)
 			EndIf
-
+			
 			If Size > 0
 				If \Enabled
 					VectorSourceColor(\ThemeData\Special3[#Cold])
 				Else
 					VectorSourceColor(\ThemeData\LineColor[#Disabled])
 				EndIf
-
+				
 				If \Vertical	; fills upward, as PB's does
 					AddPathRoundedBox(\OriginX, \OriginY + Length - Start - Size, Thickness, Size, Min(Radius, Size * 0.5))
 				Else
@@ -8813,10 +8816,10 @@ Module UITK
 			EndIf
 		EndWith
 	EndProcedure
-
+	
 	Procedure ProgressBar_EventHandler(*GadgetData.ProgressBarData, *Event.Event)
 	EndProcedure
-
+	
 	Procedure ProgressBar_Marquee(*GadgetData.ProgressBarData, Timer)
 		*GadgetData\Phase + #ProgressBar_MarqueeSpeed
 		If *GadgetData\Phase > 1
@@ -8824,7 +8827,7 @@ Module UITK
 		EndIf
 		RedrawObject()
 	EndProcedure
-
+	
 	Procedure ProgressBar_Clamp(*GadgetData.ProgressBarData)
 		With *GadgetData
 			If Not \Marquee
@@ -8832,10 +8835,10 @@ Module UITK
 			EndIf
 		EndWith
 	EndProcedure
-
+	
 	Procedure ProgressBar_SetState(*this.PB_Gadget, State)
 		Protected *GadgetData.ProgressBarData = *this\vt
-
+		
 		With *GadgetData
 			If State = #PB_ProgressBar_Unknown
 				If Not \Marquee
@@ -8854,26 +8857,26 @@ Module UITK
 				ProgressBar_Clamp(*GadgetData)
 			EndIf
 		EndWith
-
+		
 		RedrawObject()
 	EndProcedure
-
+	
 	Procedure ProgressBar_GetAttribute(*this.PB_Gadget, Attribute.l)
 		Protected *GadgetData.ProgressBarData = *this\vt
-
+		
 		Select Attribute
 			Case #PB_ProgressBar_Minimum
 				ProcedureReturn *GadgetData\Minimum
 			Case #PB_ProgressBar_Maximum
 				ProcedureReturn *GadgetData\Maximum
 		EndSelect
-
+		
 		ProcedureReturn Default_GetAttribute(*this, Attribute)
 	EndProcedure
-
+	
 	Procedure ProgressBar_SetAttribute(*this.PB_Gadget, Attribute.l, Value)
 		Protected *GadgetData.ProgressBarData = *this\vt
-
+		
 		With *GadgetData
 			Select Attribute
 				Case #PB_ProgressBar_Minimum
@@ -8884,13 +8887,13 @@ Module UITK
 					Default_SetAttribute(*this, Attribute, Value)
 					ProcedureReturn
 			EndSelect
-
+			
 			ProgressBar_Clamp(*GadgetData)
 		EndWith
-
+		
 		RedrawObject()
 	EndProcedure
-
+	
 	Procedure ProgressBar_ColorType(ColorType)	; PB's front and back colours are the bar and its track
 		Select ColorType
 			Case #PB_Gadget_FrontColor
@@ -8898,61 +8901,61 @@ Module UITK
 			Case #PB_Gadget_BackColor
 				ProcedureReturn #Color_Shade_Warm
 		EndSelect
-
+		
 		ProcedureReturn ColorType
 	EndProcedure
-
+	
 	Procedure ProgressBar_SetColor(*this.PB_Gadget, ColorType.l, Color)
 		Default_SetColor(*this, ProgressBar_ColorType(ColorType), Color)
 	EndProcedure
-
+	
 	Procedure ProgressBar_GetColor(*this.PB_Gadget, ColorType.l)
 		ProcedureReturn Default_GetColor(*this, ProgressBar_ColorType(ColorType))
 	EndProcedure
-
+	
 	Procedure ProgressBar_Meta(*GadgetData.ProgressBarData, *ThemeData, Gadget, x, y, Width, Height, Minimum, Maximum, Flags)
 		*GadgetData\ThemeData = *ThemeData
 		InitializeObject(ProgressBar)
-
+		
 		With *GadgetData
 			\Vertical = Bool(Flags & #Gadget_Vertical)
 			\Minimum = Minimum
 			\Maximum = Maximum
 			\State = Minimum
-
+			
 			\VT\SetGadgetState = @ProgressBar_SetState()
 			\VT\GetGadgetAttribute = @ProgressBar_GetAttribute()
 			\VT\SetGadgetAttribute = @ProgressBar_SetAttribute()
 			\VT\GetGadgetColor = @ProgressBar_GetColor()
 			\VT\SetGadgetColor = @ProgressBar_SetColor()
-
+			
 			If \DefaultEventHandler
 				UnbindGadgetEvent(\Gadget, \DefaultEventHandler)
 				\DefaultEventHandler = 0
 			EndIf
 		EndWith
 	EndProcedure
-
+	
 	Procedure ProgressBar(Gadget, x, y, Width, Height, Minimum, Maximum, Flags = #Default)
 		Protected Result, *this.PB_Gadget, *GadgetData.ProgressBarData, *ThemeData
-
+		
 		If AccessibilityMode
 			Result = ProgressBarGadget(Gadget, x, y, Width, Height, Minimum, Maximum, Bool(Flags & #Gadget_Vertical) * #PB_ProgressBar_Vertical)
 		Else
 			Result = CanvasGadget(Gadget, x, y, Width, Height)
-
+			
 			If Result
 				CreateGadgetObject(ProgressBarData)
 				ProgressBar_Meta(*GadgetData, *ThemeData, Gadget, x, y, Width, Height, Minimum, Maximum, Flags)
-
+				
 				RedrawObject()
 			EndIf
 		EndIf
-
+		
 		ProcedureReturn Result
 	EndProcedure
 	;}
-
+	
 	;{ Combo
 	#Combo_Margin = 3
 	#Combo_IconMargin = 34
@@ -9314,6 +9317,24 @@ Module UITK
 		EndIf
 		
 		ProcedureReturn Result
+	EndProcedure
+	
+	Procedure InheritParentColor(Gadget, *ThemeData.Theme)
+		Protected Handle, *Parent.PB_Gadget, *ParentData.GadgetData
+		
+		CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+			Handle = GetParent_(GadgetID(Gadget))	; UseGadgetList(0) stays the window's inside a canvas container
+		CompilerEndIf
+		If Handle = 0 Or FindMapElement(GadgetHandler(), Str(Handle)) = 0
+			ProcedureReturn
+		EndIf
+		*Parent = IsGadget(GadgetHandler())
+		If *Parent
+			*ParentData = *Parent\vt
+			If *ParentData\Redraw = @Container_Redraw()
+				*ThemeData\WindowColor = *ParentData\ThemeData\ShadeColor[#Cold]
+			EndIf
+		EndIf
 	EndProcedure
 	;}
 	
@@ -14751,8 +14772,8 @@ EndModule
 
 
 
-; IDE Options = PureBasic 6.50 beta 1 (Windows - x64)
-; CursorPosition = 4579
-; Folding = AAIAg----DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAf5QAAQ-6vAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAg--------
+; IDE Options = PureBasic 6.50 (Windows - x64)
+; CursorPosition = 9334
+; Folding = AAAACAA9x-zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwhAAAAwfAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAg
 ; EnableXP
 ; DPIAware
