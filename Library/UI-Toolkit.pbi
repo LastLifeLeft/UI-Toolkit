@@ -189,6 +189,21 @@
 			#Attribute_AssetGrid_DropY
 			#Attribute_AssetGrid_HoverItem			; AssetGrid gadget: the tile under the pointer, -1 for none (read only)
 		CompilerEndIf
+		
+		CompilerIf Defined(EnableAssetList, #PB_Module)
+			#Attribute_AssetList_DragX				; AssetList gadget: where the pointer is while a drag goes on, in gadget points - usually outside it (read only)
+			#Attribute_AssetList_DragY
+			#Attribute_AssetList_DropX				; AssetList gadget: where the last drag was let go, in the same points (read only)
+			#Attribute_AssetList_DropY
+			#Attribute_AssetList_HoverItem			; AssetList gadget: the row under the pointer, -1 for none (read only)
+			#Attribute_AssetList_MoveTarget			; AssetList gadget: where the last move goes, an item; -1 for the end of the list (read only)
+			#Attribute_AssetList_MovePlace			; AssetList gadget: …#AssetList_Before, #AssetList_Inside (a folder's last item) or #AssetList_After it and its contents (read only)
+			#Attribute_AssetList_EditItem			; AssetList gadget (#Editable): the item being renamed, -1 for none; set it to open the editor there (read/write)
+			#Attribute_AssetList_Folded				; AssetList item: a folder's contents are hidden (read/write)
+			#Attribute_AssetList_Folder				; AssetList item: it is a folder (read only)
+			#Attribute_AssetList_Level				; AssetList item: its depth, 0 at the top (read only)
+			#Attribute_AssetList_Count				; AssetList item: the items a folder holds, its subfolders' included (read only)
+		CompilerEndIf
 	EndEnumeration
 	
 	CompilerIf Defined(EnableTimeline, #PB_Module)
@@ -400,6 +415,17 @@
 			#EventType_AssetGridDragMove		; AssetGrid: …and the pointer moved, to #Attribute_AssetGrid_DragX/Y
 			#EventType_AssetGridDrop			; AssetGrid: …and was let go, where #Attribute_AssetGrid_DropX/Y say
 			#EventType_AssetGridCancel			; AssetGrid: …or was called off, by Escape or the right button
+			#EventType_AssetGridOpen			; AssetGrid: a tile was double-clicked - EventData is its index
+		CompilerEndIf
+		
+		CompilerIf Defined(EnableAssetList, #PB_Module)
+			#EventType_AssetListDrag			; AssetList: an item is being dragged - EventData is its index
+			#EventType_AssetListDragMove		; AssetList: …and the pointer moved, to #Attribute_AssetList_DragX/Y
+			#EventType_AssetListDrop			; AssetList: …and was let go outside the list, where #Attribute_AssetList_DropX/Y say
+			#EventType_AssetListMove			; AssetList: …or inside it, to be moved where #Attribute_AssetList_MoveTarget/MovePlace say: the list itself is unchanged
+			#EventType_AssetListCancel			; AssetList: …or was called off, by Escape or the right button
+			#EventType_AssetListFold			; AssetList: the user folded or opened a folder - EventData is its index
+			#EventType_AssetListOpen			; AssetList: an item was double-clicked or Enter pressed on it - EventData is its index
 		CompilerEndIf
 		
 		#EventType_PropertyBoxArrow		; PropertyBox: an arrow on a row was clicked - GetGadgetState is that row, EventData -1 for the left and 1 for the right
@@ -668,6 +694,20 @@
 	; AssetGrid
 	CompilerIf Defined(EnableAssetGrid, #PB_Module)
 		Declare AssetGrid(Gadget, x, y, Width, Height, Flags = #Default)
+	CompilerEndIf
+	
+	; AssetList
+	CompilerIf Defined(EnableAssetList, #PB_Module)
+		#AssetList_LevelMask = $FF		; AddGadgetItem flags: the item's depth (0 at the top), the items after it at a greater depth being a folder's contents...
+		#AssetList_Folder = $100		; ...and this one for a folder
+		#AssetList_Fixed = $200			; ...and this one for an item that can't be dragged or renamed
+		Enumeration
+			#AssetList_Before
+			#AssetList_Inside
+			#AssetList_After
+		EndEnumeration
+		Declare AssetList(Gadget, x, y, Width, Height, Flags = #Default)
+		Declare AssetListItemAt(Gadget, x, y)	; the item shown at that point of the gadget, -1 for none: where a file dropped on it goes
 	CompilerEndIf
 	
 	; LayerList
@@ -14687,6 +14727,10 @@ Module UITK
 	
 	CompilerIf Defined(EnableAssetGrid, #PB_Module)
 		IncludeFile "AssetGrid.pbi"
+	CompilerEndIf
+	
+	CompilerIf Defined(EnableAssetList, #PB_Module)
+		IncludeFile "AssetList.pbi"
 	CompilerEndIf
 EndModule
 

@@ -409,7 +409,7 @@ Procedure AssetGrid_EventHandler(*GadgetData.AssetGridData, *Event.Event)
 			Case #LeftDoubleClick ;{
 				Item = AssetGrid_ItemAt(*GadgetData, *Event\MouseX, *Event\MouseY)
 				If Item > -1
-					PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #PB_EventType_LeftDoubleClick, Item)
+					PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_AssetGridOpen, Item)
 				EndIf
 				;}
 			Case #RightButtonDown, #LostFocus ;{
