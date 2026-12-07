@@ -706,3 +706,10 @@ Procedure AssetGrid(Gadget, x, y, Width, Height, Flags = #Default)
 	
 	ProcedureReturn Result
 EndProcedure
+
+; IDE Options = PureBasic 6.50 (Windows - x64)
+; CursorPosition = 295
+; FirstLine = 73
+; Folding = AAnAAAy
+; EnableXP
+; DPIAware

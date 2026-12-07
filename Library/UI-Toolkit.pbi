@@ -4437,6 +4437,7 @@ Module UITK
 			GetObject_(ImageID, SizeOf(BITMAP), @HBitmap)
 			ResizeWindow(ADNDWindow, DesktopUnscaledX(DesktopMouseX()) + ADND_OffsetX, DesktopUnscaledY(DesktopMouseY()) + ADND_OffsetY, DesktopUnscaledX(HBitmap\bmWidth), DesktopUnscaledY(HBitmap\bmHeight))	; the bitmap is pixels, the window points
 			SetGadgetState(ADNDGadget, ImageID)	
+			SetLayeredWindowAttributes_(WindowID(ADNDWindow), 0, 128, #LWA_ALPHA)	; DragPreviewVisible(#False) must not outlast its drag
 			HideWindow(ADNDWindow, #False, #PB_Window_NoActivate)
 			ADNDHook = SetWindowsHookEx_(#WH_MOUSE_LL, @ADND_Hook(), GetModuleHandle_(0), 0)
 		EndProcedure
