@@ -550,6 +550,7 @@
 	
 	Declare SetWindowLabel(Window, Text.s)					; Title text, menu-aware; also sets the OS caption
 	Declare FlatMenu(Flags = #Default)
+	Declare FreeFlatMenu(Menu)											; also removes it from window title bars and submenu entries
 	Declare AddFlatMenuItem(Menu, MenuItem, Position, Text.s, ImageID = 0, SubMenu = 0)	; Position: where it goes, -1 for the end
 	Declare RemoveFlatMenuItem(Menu, MenuItem)											; MenuItem: the ID given to AddFlatMenuItem, as PB's menu calls
 	Declare SetFlatMenuItemText(Menu, MenuItem, Text.s)
@@ -12976,11 +12977,13 @@ Module UITK
 			
 			If Flags & #DarkMode
 				CopyStructure(DarkTheme, \Theme, Theme)
-			Else
+			ElseIf Flags & #LightMode
 				CopyStructure(LightTheme, \Theme, Theme)
+			Else
+				CopyStructure(*DefaultTheme, @\Theme, Theme)
 			EndIf
 			
-			SetWindowColor(\Window, \Theme\WindowTitle)
+			SetWindowColor(\Window, RGB(Red(\Theme\WindowTitle), Green(\Theme\WindowTitle), Blue(\Theme\WindowTitle)))
 			
 			SetProp_(WindowID(\Window), "UITK_MenuData", *MenuData)
 			SetProp_(GadgetID(\Canvas), "UITK_MenuData", *MenuData)
@@ -12992,6 +12995,85 @@ Module UITK
 			UseGadgetList(GadgetList)
 		EndWith
 		ProcedureReturn *MenuData\Window
+	EndProcedure
+	
+	Procedure FreeFlatMenu(Menu)
+		Protected *MenuData.FlatMenu, *OtherData.FlatMenu, Window, Changed, GadgetList, Owner, HadFocus
+		NewList Windows()
+		
+		If Not IsWindow(Menu)
+			ProcedureReturn
+		EndIf
+		
+		*MenuData = GetProp_(WindowID(Menu), "UITK_MenuData")
+		If *MenuData = 0
+			ProcedureReturn
+		EndIf
+		
+		If IsWindowVisible_(WindowID(Menu))
+			Owner = *MenuData\OwnerWindow
+			HadFocus = FlatMenu_ChainContainsActive(*MenuData)
+			FlatMenu_CloseChain(*MenuData)
+		EndIf
+		If FlatMenuPressed = Menu
+			FlatMenuPressed = 0
+		EndIf
+		
+		PB_Object_EnumerateStart(PB_Window_Objects)
+		While PB_Object_EnumerateNext(PB_Window_Objects, @Window)
+			AddElement(Windows())
+			Windows() = Window
+		Wend
+		
+		ForEach Windows()
+			*OtherData = GetProp_(WindowID(Windows()), "UITK_MenuData")
+			If *OtherData And *OtherData <> *MenuData	; a stale SubMenu would point at whichever window takes this number next
+				Changed = #False
+				ForEach *OtherData\Item()
+					If *OtherData\Item()\SubMenu = Menu
+						*OtherData\Item()\SubMenu = 0
+						Changed = #True
+					EndIf
+				Next
+				If Changed
+					FlatMenu_ReflowShortcuts(*OtherData)
+					FlatMenu_Redraw(*OtherData)
+				EndIf
+			EndIf
+		
+			CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+				Protected *WindowData.ThemedWindow = GetProp_(WindowID(Windows()), "UITK_WindowData")
+				If *WindowData
+					Changed = #False
+					ForEach *WindowData\MenuList()
+						If IsGadget(*WindowData\MenuList()) And GetGadgetData(*WindowData\MenuList()) = Menu
+							FreeGadget(*WindowData\MenuList())
+							DeleteElement(*WindowData\MenuList())
+							Changed = #True
+						EndIf
+					Next
+					If Changed
+						Window_LayoutTitle(*WindowData, #False)
+					EndIf
+				EndIf
+			CompilerEndIf
+		Next
+		
+		UnbindEvent(#PB_Event_DeactivateWindow, @FlatMenu_WindowEvent(), Menu)
+		UnbindEvent(#Event_MenuDeactivated, @FlatMenu_Deactivated(), Menu)
+		UnbindGadgetEvent(*MenuData\Canvas, @FlatMenu_CanvasEvent())
+		RemoveProp_(GadgetID(*MenuData\Canvas), "UITK_MenuData")
+		RemoveProp_(WindowID(Menu), "UITK_MenuData")
+		
+		GadgetList = UseGadgetList(0)
+		CloseWindow(Menu)
+		UseGadgetList(GadgetList)
+		
+		FreeStructureX(*MenuData)
+		
+		If HadFocus And Owner <> Menu And IsWindow(Owner)	; after CloseWindow, which hands the focus to the hidden menu parent
+			SetActiveWindow(Owner)
+		EndIf
 	EndProcedure
 	
 	Procedure ShowFlatMenu(FlatMenu, X = -1, Y = -1)
@@ -14774,7 +14856,8 @@ EndModule
 
 
 ; IDE Options = PureBasic 6.50 (Windows - x64)
-; CursorPosition = 9334
-; Folding = AAAACAA9x-zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwhAAAAwfAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAg
+; CursorPosition = 14813
+; FirstLine = 25
+; Folding = AAAACAA9x-zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwhAAAAwfAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAg-
 ; EnableXP
 ; DPIAware

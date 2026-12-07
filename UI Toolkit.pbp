@@ -8,20 +8,16 @@
   <section name="data">
     <explorer view="" pattern="0"/>
     <log show="1"/>
-    <lastopen date="2026-12-07 11:22" user="lastlife" host="DESKTOP-7SK2AMF"/>
+    <lastopen date="2026-12-07 13:25" user="lastlife" host="DESKTOP-7SK2AMF"/>
   </section>
   <section name="files">
     <file name="Library\UI-Toolkit.pbi">
       <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="1" panelstate="+-"/>
-      <fingerprint md5="5af80f5bd57b4523f3b38ea531feb718"/>
+      <fingerprint md5="0b46c70e4bc75fd591b364932cd9d82a"/>
     </file>
-    <file name="Examples\Example 5 - LayerList.pb">
-      <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
-      <fingerprint md5="0902def228f8b5deefde6eecbb5243ab"/>
-    </file>
-    <file name="Examples\Example 1 - Gadget Example 1.pbi">
-      <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
-      <fingerprint md5="19f7f28955d215097c3a41a47db37825"/>
+    <file name="Examples\Example 9 - AssetList.pb">
+      <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="2" panelstate="+-"/>
+      <fingerprint md5="9d13881d60e846b104ff5e0c13912bb7"/>
     </file>
     <file name="Examples\Example 7 - Sequencer.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="3" panelstate="+-"/>
@@ -30,6 +26,18 @@
     <file name="Examples\Example 8 - AssetGrid.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="4" panelstate="+-"/>
       <fingerprint md5="22350952fe6fa5b808e5d31b98b963da"/>
+    </file>
+    <file name="Tools\ThemeEditor.pb">
+      <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="5" panelstate="++"/>
+      <fingerprint md5="eca69f71397855ddf3060c0941f317f3"/>
+    </file>
+    <file name="Examples\Example 5 - LayerList.pb">
+      <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
+      <fingerprint md5="0902def228f8b5deefde6eecbb5243ab"/>
+    </file>
+    <file name="Examples\Example 1 - Gadget Example 1.pbi">
+      <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
+      <fingerprint md5="19f7f28955d215097c3a41a47db37825"/>
     </file>
     <file name="Examples\Example 6 - ParameterList.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
@@ -54,10 +62,6 @@
     <file name="Examples\Example 4 - SVG Icons.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
       <fingerprint md5="234fa4eff375fff930e2db72f7782185"/>
-    </file>
-    <file name="Examples\Example 9 - AssetList.pb">
-      <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="2" panelstate="+-"/>
-      <fingerprint md5="9d13881d60e846b104ff5e0c13912bb7"/>
     </file>
   </section>
   <section name="targets">
@@ -134,7 +138,7 @@
       <temporaryexe value="source"/>
       <format exe="default" cpu="-1"/>
     </target>
-    <target name="Example 9 - Asset List" enabled="1" default="1">
+    <target name="Example 9 - Asset List" enabled="1" default="0">
       <inputfile value="Examples\Example 9 - AssetList.pb"/>
       <outputfile value="Examples\Example 9.exe"/>
       <executable value="Examples\Example 5.exe"/>
@@ -157,6 +161,11 @@
       <options xpskin="1" debug="1" optimizer="1"/>
       <temporaryexe value="source"/>
       <format exe="default" cpu="5"/>
+    </target>
+    <target name="Theme Editor" enabled="1" default="1">
+      <inputfile value="Tools\ThemeEditor.pb"/>
+      <outputfile value="Tools\Theme Editor.exe"/>
+      <options thread="1" xpskin="1" dpiaware="1" shareducrt="1" optimizer="0"/>
     </target>
   </section>
 </project>
