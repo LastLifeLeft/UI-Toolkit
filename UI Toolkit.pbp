@@ -8,12 +8,12 @@
   <section name="data">
     <explorer view="" pattern="0"/>
     <log show="1"/>
-    <lastopen date="2026-12-07 13:25" user="lastlife" host="DESKTOP-7SK2AMF"/>
+    <lastopen date="2026-12-08 10:38" user="lastlife" host="DESKTOP-7SK2AMF"/>
   </section>
   <section name="files">
     <file name="Library\UI-Toolkit.pbi">
       <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="1" panelstate="+-"/>
-      <fingerprint md5="0b46c70e4bc75fd591b364932cd9d82a"/>
+      <fingerprint md5="9a8646e0719f5369f48d9ff06fe97a3f"/>
     </file>
     <file name="Examples\Example 9 - AssetList.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="1" sortindex="2" panelstate="+-"/>
@@ -45,7 +45,7 @@
     </file>
     <file name="Examples\Example 3 - Timeline.pb">
       <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
-      <fingerprint md5="86a08426f05562c6463810720b1e6bc9"/>
+      <fingerprint md5="599b0ae627a67b660c450e1058ff6535"/>
     </file>
     <file name="Examples\Example 2 - Gadget Example 2.pbi">
       <config load="0" scan="1" panel="1" warn="1" lastopen="0" sortindex="999" panelstate="+-"/>
@@ -90,7 +90,7 @@
       <temporaryexe value="source"/>
       <format exe="default" cpu="-1"/>
     </target>
-    <target name="Example 3 - Timeline" enabled="1" default="0">
+    <target name="Example 3 - Timeline" enabled="1" default="1">
       <inputfile value="Examples\Example 3 - Timeline.pb"/>
       <outputfile value="Examples\Example 3.exe"/>
       <executable value="Examples\Example 3.exe"/>
@@ -162,7 +162,7 @@
       <temporaryexe value="source"/>
       <format exe="default" cpu="5"/>
     </target>
-    <target name="Theme Editor" enabled="1" default="1">
+    <target name="Theme Editor" enabled="1" default="0">
       <inputfile value="Tools\ThemeEditor.pb"/>
       <outputfile value="Tools\Theme Editor.exe"/>
       <options thread="1" xpskin="1" dpiaware="1" shareducrt="1" optimizer="0"/>

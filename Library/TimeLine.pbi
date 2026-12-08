@@ -7,7 +7,14 @@
 #TimeLine_Body_BlockHeight = 44
 #TimeLine_Body_BlockMargin = 7
 #TimeLine_Body_SubRowHeight = 26		; the band a line grows by when its containers are unfolded
+#TimeLine_Body_RowHeight = 18
+#TimeLine_Body_ChildHeight = 20
+#TimeLine_Body_LaneGap = 3
 #TimeLine_Body_IconSize = 24
+#TimeLine_List_IndentWidth = 14
+#TimeLine_Fold_Size = 12
+#TimeLine_Row_LabelWidth = 60
+#TimeLine_Marker_Flag = 7
 #TimeLine_TrackBarThickness = 7
 #TimeLine_Focus_Timer = 400
 
@@ -92,11 +99,26 @@ CompilerElse
 CompilerEndIf
 
 Structure TimeLine_Key
-	Track.b								; which keyable track it sits on
-	Time.i								; relative to its block's start, as the block is to its parent
-	Value.d								; the gadget only stores and draws it; interpolating is the caller's business
+	Track.b
+	Shape.b
 	Selected.b
+	Marker.b
+	Time.i	; relative to its block; a line marker's is absolute
+	Value.d								; the gadget only stores and draws it; interpolating is the caller's business
+	Color.l
+	*Data
 	*Block.TimeLine_Block
+	*Row.TimeLine_Row
+	*Line.TimeLine_Line
+	Text.s
+EndStructure
+
+Structure TimeLine_Row
+	Text.s
+	Id.i
+	Color.l
+	*Block.TimeLine_Block
+	List Keys.TimeLine_Key()
 EndStructure
 
 Structure TimeLine_Block
@@ -109,12 +131,23 @@ Structure TimeLine_Block
 	Selected.b
 	Dragged.b							; drawn faded while its preview outline is being moved
 	Container.b							; can hold children, and so gives its line a sub-row
+	Folded.b
 	Tracks.l							; bitmask of the keyable tracks it animates, one sub-row each
+	Top.l
+	FrameHeight.l
+	ContentY.l
+	ContentHeight.l
+	LaneY.l
+	ExtentStart.i
+	ExtentEnd.i
 	*ParentLine.TimeLine_Line
+	*OwnerLine.TimeLine_Line
 	*Parent.TimeLine_Block
 	*Data
 	List *Children.TimeLine_Block()
 	List Keys.TimeLine_Key()			; ordered by track, then by time
+	List Rows.TimeLine_Row()
+	List Markers.TimeLine_Key()
 EndStructure
 
 Structure TimeLine_Line
@@ -125,7 +158,22 @@ Structure TimeLine_Line
 	SubRows.b							; bands the line shows when unfolded: the children band, then one per track
 	ContainerCount.l
 	Tracks.l							; every track any of its blocks animates
+	ContentHeight.l
+	SubHeight.l
+	Indent.l
+	*Data
 	List *MediaBlocks.TimeLine_Block()
+	List Markers.TimeLine_Key()
+EndStructure
+
+Structure TimeLine_Hit
+	*Block.TimeLine_Block
+	*Row.TimeLine_Row
+	Track.l
+	Content.b
+	Header.b
+	Top.l
+	Height.l
 EndStructure
 
 Structure TimeLineData Extends GadgetData
@@ -139,6 +187,8 @@ Structure TimeLineData Extends GadgetData
 	RedrawPlayer.b						; the playhead moved and nothing else: blit the body cache and draw the line over it
 	BodyCache.i							; the body's rows and blocks as last painted, so an overlay-only paint blits instead of redrawing them
 	BodyCacheValid.b
+	BlitPending.b
+	*ListedBlock
 	InDraw.b							; inside TimeLine_Draw, where the cache is current; a bare RedrawObject() paints direct instead
 
 	InternalHeight.l
@@ -226,10 +276,18 @@ EndProcedure
 
 Procedure TimeLine_LineHeight(*Line.TimeLine_Line)
 	If *Line\Fold = #TimeLine_Unfolded
-		ProcedureReturn #TimeLine_List_LineHeight + *Line\SubRows * #TimeLine_Body_SubRowHeight
+		ProcedureReturn #TimeLine_List_LineHeight + *Line\SubHeight
 	EndIf
 	
 	ProcedureReturn #TimeLine_List_LineHeight
+EndProcedure
+
+Procedure TimeLine_HeaderHeight(*Block.TimeLine_Block)
+	If *Block\Parent
+		ProcedureReturn #TimeLine_Body_ChildHeight
+	EndIf
+	
+	ProcedureReturn #TimeLine_Body_BlockHeight
 EndProcedure
 
 Procedure TimeLine_BandKind(*Line.TimeLine_Line, Band)
@@ -260,13 +318,18 @@ Procedure TimeLine_BandKind(*Line.TimeLine_Line, Band)
 	ProcedureReturn -1
 EndProcedure
 
-Procedure TimeLine_BlockBands(*Block.TimeLine_Block)
-	; How far down its line's stack a block reaches: to the last band it actually uses, and no
-	; further. A block that uses none keeps its bare height, and the bands it steps over on the way
-	; down to one it does use are the only ones that get hatched.
-	Protected Band, Kind, Result, *Line.TimeLine_Line = *Block\ParentLine
+Procedure TimeLine_BandHeight(*Line.TimeLine_Line, Band)
+	If TimeLine_BandKind(*Line, Band) = #TimeLine_Track_Content
+		ProcedureReturn *Line\ContentHeight
+	EndIf
 	
-	If Not *Line Or *Line\Fold <> #TimeLine_Unfolded
+	ProcedureReturn #TimeLine_Body_SubRowHeight
+EndProcedure
+
+Procedure TimeLine_LegacyReach(*Block.TimeLine_Block, *Line.TimeLine_Line)
+	Protected Band, Kind, Result
+	
+	If ListSize(*Block\Rows())
 		ProcedureReturn 0
 	EndIf
 	
@@ -285,15 +348,156 @@ Procedure TimeLine_BlockBands(*Block.TimeLine_Block)
 	ProcedureReturn Result
 EndProcedure
 
-Procedure TimeLine_BandAt(*Line.TimeLine_Line, RowY, Y)
-	; Which sub-row a gadget-local Y falls in, -1 for the block row itself.
-	If *Line\Fold <> #TimeLine_Unfolded Or Y < RowY + #TimeLine_Body_BlockMargin + #TimeLine_Body_BlockHeight
+Procedure TimeLine_BlockBands(*Block.TimeLine_Block)
+	Protected *Line.TimeLine_Line = *Block\ParentLine
+	
+	If Not *Line Or *Line\Fold <> #TimeLine_Unfolded
+		ProcedureReturn 0
+	EndIf
+	
+	ProcedureReturn TimeLine_LegacyReach(*Block, *Line)
+EndProcedure
+
+Procedure TimeLine_BandAt(*Line.TimeLine_Line, Top, Y)
+	Protected Band
+	
+	If *Line\Fold <> #TimeLine_Unfolded Or Y < Top
 		ProcedureReturn -1
 	EndIf
 	
-	; Unclamped on purpose: the slack below the last band is not part of it, and an index past the
-	; end reads back as -1 from TimeLine_BandKind, which every caller already handles.
-	ProcedureReturn Floor((Y - RowY - #TimeLine_Body_BlockMargin - #TimeLine_Body_BlockHeight) / #TimeLine_Body_SubRowHeight)
+	For Band = 0 To *Line\SubRows - 1
+		Top + TimeLine_BandHeight(*Line, Band)
+		If Y < Top
+			ProcedureReturn Band
+		EndIf
+	Next
+	
+	ProcedureReturn -1
+EndProcedure
+
+Procedure TimeLine_MeasureBlock(*Block.TimeLine_Block)
+	; Bottom up; children are packed into lanes where none overlaps another in time
+	Protected Lanes, Lane, Y, *Child.TimeLine_Block
+	Protected Dim LaneEnd(0), Dim LaneHeight(0)
+	
+	With *Block
+		\ContentY = TimeLine_HeaderHeight(*Block)
+		If Not \Folded
+			\ContentY + ListSize(\Rows()) * #TimeLine_Body_RowHeight
+		EndIf
+		
+		\ContentHeight = 0
+		\ExtentStart = 0
+		\ExtentEnd = \Duration
+		
+		ForEach \Children()
+			*Child = \Children()
+			TimeLine_MeasureBlock(*Child)
+			\ExtentStart = Min(\ExtentStart, *Child\Postion + *Child\ExtentStart)
+			\ExtentEnd = Max(\ExtentEnd, *Child\Postion + *Child\ExtentEnd)
+			
+			For Lane = 0 To Lanes - 1
+				If LaneEnd(Lane) <= *Child\Postion
+					Break
+				EndIf
+			Next
+			
+			If Lane = Lanes
+				Lanes + 1
+				ReDim LaneEnd(Lanes)
+				ReDim LaneHeight(Lanes)
+			EndIf
+			
+			LaneEnd(Lane) = *Child\Postion + *Child\Duration
+			LaneHeight(Lane) = Max(LaneHeight(Lane), *Child\FrameHeight + #TimeLine_Body_LaneGap * 2)
+			*Child\LaneY = Lane
+		Next
+		
+		If \Container
+			For Lane = 0 To Lanes - 1
+				Y + LaneHeight(Lane)
+				LaneEnd(Lane) = Y - LaneHeight(Lane)
+			Next
+			
+			ForEach \Children()
+				\Children()\LaneY = LaneEnd(\Children()\LaneY) + #TimeLine_Body_LaneGap
+			Next
+			
+			\ContentHeight = Max(Y, #TimeLine_Body_SubRowHeight)
+		EndIf
+		
+		\FrameHeight = \ContentY + \ContentHeight
+	EndWith
+EndProcedure
+
+Procedure TimeLine_PlaceBlock(*Block.TimeLine_Block, *Line.TimeLine_Line)
+	*Block\OwnerLine = *Line
+	
+	ForEach *Block\Children()
+		*Block\Children()\Top = *Block\Top + *Block\ContentY + *Block\Children()\LaneY
+		TimeLine_PlaceBlock(*Block\Children(), *Line)
+	Next
+EndProcedure
+
+Procedure TimeLine_LayoutLine(*GadgetData.TimeLineData, *Line.TimeLine_Line)
+	; Counted from the blocks rather than kept as running totals, so no mutation path can leave the two disagreeing.
+	Protected Previous = *Line\Fold, Track, Band, Height, Declared, *Block.TimeLine_Block
+	
+	*Line\Tracks = 0
+	*Line\ContainerCount = 0
+	*Line\ContentHeight = #TimeLine_Body_SubRowHeight
+	*Line\SubHeight = 0
+	
+	ForEach *Line\MediaBlocks()
+		*Block = *Line\MediaBlocks()
+		TimeLine_MeasureBlock(*Block)
+		*Block\Top = #TimeLine_Body_BlockMargin
+		
+		If ListSize(*Block\Rows())
+			Declared = #True
+			*Line\SubHeight = Max(*Line\SubHeight, *Block\FrameHeight - #TimeLine_Body_BlockHeight)
+		Else
+			*Line\Tracks | *Block\Tracks
+			If *Block\Container
+				*Line\ContainerCount + 1
+				*Line\ContentHeight = Max(*Line\ContentHeight, *Block\ContentHeight)
+			EndIf
+		EndIf
+	Next
+	
+	*Line\SubRows = Bool(*Line\ContainerCount > 0)
+	For Track = 0 To #__TimeLine_Track_Count - 1
+		*Line\SubRows + Bool(*Line\Tracks & (1 << Track))
+	Next
+	
+	ForEach *Line\MediaBlocks()
+		*Block = *Line\MediaBlocks()
+		
+		If ListSize(*Block\Rows()) = 0
+			*Block\FrameHeight = #TimeLine_Body_BlockHeight
+			For Band = 0 To TimeLine_LegacyReach(*Block, *Line) - 1
+				*Block\FrameHeight + TimeLine_BandHeight(*Line, Band)
+			Next
+			*Block\ContentHeight = *Line\ContentHeight
+		EndIf
+		
+		TimeLine_PlaceBlock(*Block, *Line)
+	Next
+	
+	For Band = 0 To *Line\SubRows - 1
+		Height + TimeLine_BandHeight(*Line, Band)
+	Next
+	*Line\SubHeight = Max(*Line\SubHeight, Height)
+	
+	If *Line\SubHeight Or Declared	; or folding every block on it would take their triangles away
+		If *Line\Fold = #TimeLine_NoFold
+			*Line\Fold = #TimeLine_Folded
+		EndIf
+	Else
+		*Line\Fold = #TimeLine_NoFold
+	EndIf
+	
+	ProcedureReturn Bool(*Line\Fold <> Previous)
 EndProcedure
 
 Procedure TimeLine_LayoutLines(*GadgetData.TimeLineData)
@@ -315,40 +519,10 @@ Procedure TimeLine_LayoutLines(*GadgetData.TimeLineData)
 	EndWith
 EndProcedure
 
-Procedure TimeLine_UpdateFold(*GadgetData.TimeLineData, *Line.TimeLine_Line)
-	; Recount the bands a line owes its blocks. Counted from the blocks rather than kept as running
-	; totals, so no mutation path can leave the two disagreeing.
-	Protected Previous = *Line\Fold, Track
-	
-	*Line\Tracks = 0
-	*Line\ContainerCount = 0
-	
-	ForEach *Line\MediaBlocks()
-		*Line\Tracks | *Line\MediaBlocks()\Tracks
-		*Line\ContainerCount + Bool(*Line\MediaBlocks()\Container)
-	Next
-	
-	*Line\SubRows = Bool(*Line\ContainerCount > 0)
-	For Track = 0 To #__TimeLine_Track_Count - 1
-		*Line\SubRows + Bool(*Line\Tracks & (1 << Track))
-	Next
-	
-	If *Line\SubRows
-		If *Line\Fold = #TimeLine_NoFold
-			*Line\Fold = #TimeLine_Folded
-		EndIf
-	Else
-		*Line\Fold = #TimeLine_NoFold
-	EndIf
-	
-	ProcedureReturn Bool(*Line\Fold <> Previous)
-EndProcedure
-
 Procedure TimeLine_RefreshBands(*GadgetData.TimeLineData)
-	; Every path that adds, removes or retypes a block ends here.
 	With *GadgetData
 		ForEach \Lines()
-			TimeLine_UpdateFold(*GadgetData, @\Lines())
+			TimeLine_LayoutLine(*GadgetData, @\Lines())
 		Next
 		
 		TimeLine_LayoutLines(*GadgetData)
@@ -424,8 +598,114 @@ Procedure TimeLine_LineAt(*GadgetData.TimeLineData, Y)
 	ProcedureReturn -1
 EndProcedure
 
-Procedure TimeLine_BlockAt(*GadgetData.TimeLineData, X, Y)
-	Protected Line, RowY, BlockX, BlockWidth, Band, *Block.TimeLine_Block, *Child.TimeLine_Block
+Procedure TimeLine_LineTop(*GadgetData.TimeLineData, *Line.TimeLine_Line)
+	ProcedureReturn *Line\Y - *GadgetData\VScrollBar\State + #TimeLine_Header_Height
+EndProcedure
+
+Procedure TimeLine_ShowsSummary(*Block.TimeLine_Block)
+	Protected *Line.TimeLine_Line = *Block\OwnerLine
+	
+	If *Line And *Line\Fold <> #TimeLine_Unfolded
+		ProcedureReturn #True
+	ElseIf ListSize(*Block\Rows())
+		ProcedureReturn *Block\Folded
+	EndIf
+	
+	ProcedureReturn Bool(*Block\Parent)
+EndProcedure
+
+Procedure TimeLine_PinLeft(*GadgetData.TimeLineData, *Block.TimeLine_Block)
+	Protected Result = #TimeLine_List_Width
+	
+	While *Block\Parent
+		*Block = *Block\Parent
+		Result = Max(Result, TimeLine_TimeToX(*GadgetData, TimeLine_BlockStart(*Block)))
+	Wend
+	
+	ProcedureReturn Result
+EndProcedure
+
+Procedure TimeLine_FoldX(*GadgetData.TimeLineData, *Block.TimeLine_Block)
+	Protected X, Width
+	
+	If ListSize(*Block\Rows()) = 0 Or Not *Block\OwnerLine Or *Block\OwnerLine\Fold <> #TimeLine_Unfolded
+		ProcedureReturn -1
+	EndIf
+	
+	X = TimeLine_TimeToX(*GadgetData, TimeLine_BlockStart(*Block))
+	Width = Max(*Block\Duration * *GadgetData\Scale, 1)
+	
+	If Width <= #TimeLine_Block_TextWidth
+		ProcedureReturn -1
+	EndIf
+	
+	ProcedureReturn Min(Max(X, TimeLine_PinLeft(*GadgetData, *Block)), X + Width - #TimeLine_Block_TextWidth) + 4
+EndProcedure
+
+Procedure TimeLine_HitBlock(*GadgetData.TimeLineData, *Block.TimeLine_Block, RowY, X, Y, Unfolded, *Hit.TimeLine_Hit)
+	Protected Top = RowY + *Block\Top, Left, Width, Header, Band, Offset
+	
+	If Unfolded And *Block\Container And LastElement(*Block\Children())
+		Repeat
+			If TimeLine_HitBlock(*GadgetData, *Block\Children(), RowY, X, Y, Unfolded, *Hit)
+				ProcedureReturn #True
+			EndIf
+		Until Not PreviousElement(*Block\Children())
+	EndIf
+	
+	Left = TimeLine_TimeToX(*GadgetData, TimeLine_BlockStart(*Block))
+	Width = Max(*Block\Duration * *GadgetData\Scale, 1)
+	Header = TimeLine_HeaderHeight(*Block)
+	
+	If X < Left Or X > Left + Width Or Y < Top
+		ProcedureReturn #False
+	ElseIf Y >= Top + Header And (Not Unfolded Or Y >= Top + *Block\FrameHeight)
+		ProcedureReturn #False
+	EndIf
+	
+	*Hit\Block = *Block
+	*Hit\Row = #Null
+	*Hit\Track = -1
+	*Hit\Content = #False
+	*Hit\Header = #False
+	
+	If Y < Top + Header
+		*Hit\Header = #True
+		*Hit\Top = Top
+		*Hit\Height = Header
+	ElseIf ListSize(*Block\Rows()) = 0 And *Block\ParentLine
+		Band = TimeLine_BandAt(*Block\ParentLine, Top + Header, Y)
+		*Hit\Top = Top + Header
+		For Offset = 0 To Band - 1
+			*Hit\Top + TimeLine_BandHeight(*Block\ParentLine, Offset)
+		Next
+		*Hit\Height = TimeLine_BandHeight(*Block\ParentLine, Band)
+		*Hit\Track = TimeLine_BandKind(*Block\ParentLine, Band)
+		If *Hit\Track = #TimeLine_Track_Content
+			*Hit\Track = -1
+			*Hit\Content = #True
+		EndIf
+	ElseIf Y < Top + *Block\ContentY
+		Offset = (Y - Top - Header) / #TimeLine_Body_RowHeight
+		*Hit\Row = SelectElement(*Block\Rows(), Offset)
+		*Hit\Top = Top + Header + Offset * #TimeLine_Body_RowHeight
+		*Hit\Height = #TimeLine_Body_RowHeight
+	Else
+		*Hit\Content = *Block\Container
+		*Hit\Top = Top + *Block\ContentY
+		*Hit\Height = *Block\ContentHeight
+	EndIf
+	
+	ProcedureReturn #True
+EndProcedure
+
+Procedure TimeLine_HitTest(*GadgetData.TimeLineData, X, Y, *Hit.TimeLine_Hit)
+	; Leaves \Lines() on the line under the point
+	Protected Line, RowY, Unfolded
+	
+	*Hit\Block = #Null
+	*Hit\Row = #Null
+	*Hit\Track = -1
 	
 	With *GadgetData
 		If X <= #TimeLine_List_Width
@@ -437,49 +717,25 @@ Procedure TimeLine_BlockAt(*GadgetData.TimeLineData, X, Y)
 			ProcedureReturn #Null
 		EndIf
 		
-		RowY = \Lines()\Y - \VScrollBar\State + #TimeLine_Header_Height
-		Band = TimeLine_BandAt(@\Lines(), RowY, Y)
-		
-		If Band = -1 And Y < RowY + #TimeLine_Body_BlockMargin
-			ProcedureReturn #Null
-		EndIf
+		RowY = TimeLine_LineTop(*GadgetData, @\Lines())
+		Unfolded = Bool(\Lines()\Fold = #TimeLine_Unfolded)
 		
 		If LastElement(\Lines()\MediaBlocks())
 			Repeat
-				*Block = \Lines()\MediaBlocks()
-				BlockX = TimeLine_TimeToX(*GadgetData, *Block\Postion)
-				BlockWidth = Max(*Block\Duration * \Scale, 1)
-				
-				If X < BlockX Or X > BlockX + BlockWidth
-					Continue
+				If TimeLine_HitBlock(*GadgetData, \Lines()\MediaBlocks(), RowY, X, Y, Unfolded, *Hit)
+					ProcedureReturn *Hit\Block
 				EndIf
-				
-				If Band >= TimeLine_BlockBands(*Block)
-					Continue
-				EndIf
-				
-				If Band > -1 And TimeLine_BandKind(@\Lines(), Band) = #TimeLine_Track_Content And *Block\Container
-					If LastElement(*Block\Children())
-						Repeat
-							*Child = *Block\Children()
-							BlockX = TimeLine_TimeToX(*GadgetData, *Block\Postion + *Child\Postion)
-							BlockWidth = Max(*Child\Duration * \Scale, 1)
-							
-							If X >= BlockX And X <= BlockX + BlockWidth
-								ProcedureReturn *Child
-							EndIf
-						Until Not PreviousElement(*Block\Children())
-					EndIf
-					
-					ChangeCurrentElement(\Lines()\MediaBlocks(), *Block)
-				EndIf
-				
-				ProcedureReturn *Block
 			Until Not PreviousElement(\Lines()\MediaBlocks())
 		EndIf
 	EndWith
 	
 	ProcedureReturn #Null
+EndProcedure
+
+Procedure TimeLine_BlockAt(*GadgetData.TimeLineData, X, Y)
+	Protected Hit.TimeLine_Hit
+	
+	ProcedureReturn TimeLine_HitTest(*GadgetData, X, Y, @Hit)
 EndProcedure
 
 Procedure TimeLine_ResizeEdgeAt(*GadgetData.TimeLineData, *Block.TimeLine_Block, X)
@@ -501,6 +757,26 @@ Procedure TimeLine_ResizeEdgeAt(*GadgetData.TimeLineData, *Block.TimeLine_Block,
 	EndIf
 	
 	ProcedureReturn #TimeLine_Resize_None
+EndProcedure
+
+Procedure TimeLine_ShiftContents(*Block.TimeLine_Block, Shift)
+	ForEach *Block\Keys()
+		*Block\Keys()\Time + Shift
+	Next
+	
+	ForEach *Block\Rows()
+		ForEach *Block\Rows()\Keys()
+			*Block\Rows()\Keys()\Time + Shift
+		Next
+	Next
+	
+	ForEach *Block\Markers()
+		*Block\Markers()\Time + Shift
+	Next
+	
+	ForEach *Block\Children()
+		*Block\Children()\Postion + Shift
+	Next
 EndProcedure
 
 Procedure TimeLine_EndLimit(*GadgetData.TimeLineData, *Block.TimeLine_Block)
@@ -531,10 +807,14 @@ Procedure TimeLine_ClampStart(*GadgetData.TimeLineData, *Block.TimeLine_Block, S
 EndProcedure
 
 Procedure TimeLine_ResizedSpan(*Block.TimeLine_Block, Edge, Delta, Limit, *Start.Integer, *Duration.Integer)
-	Protected Start = *Block\Postion, Finish = Start + *Block\Duration
+	Protected Start = *Block\Postion, Finish = Start + *Block\Duration, Low
+	
+	If *Block\Parent
+		Low = - TimeLine_BlockStart(*Block\Parent)
+	EndIf
 	
 	If Edge = #TimeLine_Resize_Left
-		Start = Clamp(Start + Delta, 0, Finish - 1)
+		Start = Clamp(Start + Delta, Low, Finish - 1)
 	Else
 		Finish = Max(Finish + Delta, Start + 1)
 		
@@ -560,6 +840,16 @@ Procedure TimeLine_ScaleContents(*Block.TimeLine_Block, OldDuration, NewDuration
 		*Block\Keys()\Time = Round(*Block\Keys()\Time * Ratio, #PB_Round_Nearest)
 	Next
 	
+	ForEach *Block\Rows()
+		ForEach *Block\Rows()\Keys()
+			*Block\Rows()\Keys()\Time = Round(*Block\Rows()\Keys()\Time * Ratio, #PB_Round_Nearest)
+		Next
+	Next
+	
+	ForEach *Block\Markers()
+		*Block\Markers()\Time = Round(*Block\Markers()\Time * Ratio, #PB_Round_Nearest)
+	Next
+	
 	ForEach *Block\Children()
 		Span = Max(Round(*Block\Children()\Duration * Ratio, #PB_Round_Nearest), 1)
 		TimeLine_ScaleContents(*Block\Children(), *Block\Children()\Duration, Span)
@@ -576,6 +866,7 @@ Procedure TimeLine_ClearSelection(*GadgetData.TimeLineData)
 		ForEach \Selection()
 			\Selection()\Selected = #False
 			\Selection()\State = #Cold
+			\RedrawList = #True
 		Next
 		ClearList(\Selection())
 	EndWith
@@ -595,6 +886,7 @@ Procedure TimeLine_Select(*GadgetData.TimeLineData, *Block.TimeLine_Block, Add)
 		\Selection() = *Block
 		*Block\Selected = #True
 		*Block\State = #Hot
+		\RedrawList = #True
 	EndWith
 	
 	ProcedureReturn #True
@@ -607,6 +899,7 @@ Procedure TimeLine_Deselect(*GadgetData.TimeLineData, *Block.TimeLine_Block)
 				*Block\Selected = #False
 				*Block\State = #Cold
 				DeleteElement(\Selection())
+				\RedrawList = #True
 				ProcedureReturn #True
 			EndIf
 		Next
@@ -656,75 +949,169 @@ Procedure TimeLine_DeselectKey(*GadgetData.TimeLineData, *Key.TimeLine_Key)
 	ProcedureReturn #False
 EndProcedure
 
-Procedure TimeLine_DropBlockKeys(*GadgetData.TimeLineData, *Block.TimeLine_Block)
-	; Keys go with their block, so nothing may be left pointing into one that is about to go.
+Procedure TimeLine_DropBlockKeys(*GadgetData.TimeLineData, *Block.TimeLine_Block, *Line.TimeLine_Line = 0)
 	With *GadgetData
 		ForEach \KeySelection()
-			If \KeySelection()\Block = *Block
+			If (*Block And \KeySelection()\Block = *Block) Or (*Line And \KeySelection()\Line = *Line And Not \KeySelection()\Block)
 				\KeySelection()\Selected = #False
 				DeleteElement(\KeySelection())
 			EndIf
 		Next
 		
-		If \HoverKey And \HoverKey\Block = *Block
+		If \HoverKey And ((*Block And \HoverKey\Block = *Block) Or (*Line And \HoverKey\Line = *Line And Not \HoverKey\Block))
 			\HoverKey = #Null
 		EndIf
 	EndWith
 EndProcedure
 
-Procedure TimeLine_KeyAt(*GadgetData.TimeLineData, X, Y)
-	; Which key the pointer is on, if any. Only the band belonging to a key's own track can hold it.
-	Protected Line, RowY, Band, Track, BlockX, BlockWidth, KeyX, Start, *Block.TimeLine_Block
+Procedure TimeLine_SortByTime(List Keys.TimeLine_Key(), *Key.TimeLine_Key)
+	; MoveElement relinks rather than reallocates, so a key the caller is holding survives being retimed.
+	Protected *Target
+	
+	ForEach Keys()
+		If @Keys() <> *Key And Keys()\Time > *Key\Time
+			*Target = @Keys()
+			Break
+		EndIf
+	Next
+	
+	ChangeCurrentElement(Keys(), *Key)
+	
+	If *Target
+		MoveElement(Keys(), #PB_List_Before, *Target)
+	Else
+		MoveElement(Keys(), #PB_List_Last)
+	EndIf
+EndProcedure
+
+Procedure TimeLine_ResortKey(*Key.TimeLine_Key)
+	If *Key\Row
+		TimeLine_SortByTime(*Key\Row\Keys(), *Key)
+	ElseIf *Key\Marker And *Key\Block
+		TimeLine_SortByTime(*Key\Block\Markers(), *Key)
+	ElseIf *Key\Marker
+		TimeLine_SortByTime(*Key\Line\Markers(), *Key)
+	Else
+		TimeLine_SortKey(*Key\Block, *Key)
+	EndIf
+EndProcedure
+
+Procedure TimeLine_KeyLimit(*GadgetData.TimeLineData, *Key.TimeLine_Key)
+	If *Key\Block
+		ProcedureReturn *Key\Block\Duration
+	EndIf
+	
+	ProcedureReturn *GadgetData\Duration
+EndProcedure
+
+Procedure TimeLine_NearKey(*GadgetData.TimeLineData, List Keys.TimeLine_Key(), Start, Limit, Track, X, *Best.Integer = 0)
+	Protected Distance, Reach = #TimeLine_Key_Grab, *Key
+	
+	If *Best
+		Reach = *Best\i
+	EndIf
+	
+	ForEach Keys()
+		If (Track > -1 And Keys()\Track <> Track) Or Keys()\Time < 0 Or Keys()\Time > Limit
+			Continue
+		EndIf
+		
+		Distance = Abs(X - TimeLine_TimeToX(*GadgetData, Start + Keys()\Time))
+		If Distance <= Reach And (Not *Key Or Distance < Reach)
+			*Key = @Keys()
+			Reach = Distance
+		EndIf
+	Next
+	
+	If *Key And *Best
+		*Best\i = Reach
+	EndIf
+	
+	ProcedureReturn *Key
+EndProcedure
+
+Procedure TimeLine_SummaryKeyAt(*GadgetData.TimeLineData, *Block.TimeLine_Block, X)
+	Protected Start = TimeLine_BlockStart(*Block), Best.Integer, *Key, *Found
+	
+	Best\i = #TimeLine_Key_Grab
+	*Key = TimeLine_NearKey(*GadgetData, *Block\Keys(), Start, *Block\Duration, -1, X, @Best)
+	
+	ForEach *Block\Rows()
+		*Found = TimeLine_NearKey(*GadgetData, *Block\Rows()\Keys(), Start, *Block\Duration, -1, X, @Best)
+		If *Found
+			*Key = *Found
+		EndIf
+	Next
+	
+	ProcedureReturn *Key
+EndProcedure
+
+Procedure TimeLine_KeyAt(*GadgetData.TimeLineData, X, Y, *Summary.Integer = 0)
+	; *Summary: taken from the merged strip of a block whose rows are hidden
+	Protected Hit.TimeLine_Hit, Start, RowY, *Block.TimeLine_Block, *Key
 	
 	With *GadgetData
 		If X <= #TimeLine_List_Width
 			ProcedureReturn #Null
 		EndIf
 		
-		Line = TimeLine_LineAt(*GadgetData, Y)
-		If Line = -1
-			ProcedureReturn #Null
+		*Block = TimeLine_HitTest(*GadgetData, X, Y, @Hit)
+		If Not *Block
+			*Block = TimeLine_HitTest(*GadgetData, X - #TimeLine_Key_Grab, Y, @Hit)
+		EndIf
+		If Not *Block
+			*Block = TimeLine_HitTest(*GadgetData, X + #TimeLine_Key_Grab, Y, @Hit)
 		EndIf
 		
-		RowY = \Lines()\Y - \VScrollBar\State + #TimeLine_Header_Height
-		Band = TimeLine_BandAt(@\Lines(), RowY, Y)
-		Track = TimeLine_BandKind(@\Lines(), Band)
-		
-		If Band < 0 Or Track < 0 Or Track = #TimeLine_Track_Content
-			ProcedureReturn #Null
-		EndIf
-		
-		; Back to front, like the blocks themselves: the key on top belongs to the block on top.
-		If LastElement(\Lines()\MediaBlocks())
-			Repeat
-				*Block = \Lines()\MediaBlocks()
-				BlockX = TimeLine_TimeToX(*GadgetData, *Block\Postion)
-				BlockWidth = Max(*Block\Duration * \Scale, 1)
-				
-				If X < BlockX - #TimeLine_Key_Grab Or X > BlockX + BlockWidth + #TimeLine_Key_Grab Or Not (*Block\Tracks & (1 << Track))
-					Continue
+		If *Block
+			Start = TimeLine_BlockStart(*Block)
+			
+			If Hit\Header
+				*Key = TimeLine_NearKey(*GadgetData, *Block\Markers(), Start, *Block\Duration, -1, X)
+				If Not *Key And TimeLine_ShowsSummary(*Block) And Y >= Hit\Top + Hit\Height - 11
+					*Key = TimeLine_SummaryKeyAt(*GadgetData, *Block, X)
+					If *Key And *Summary
+						*Summary\i = #True
+					EndIf
 				EndIf
-				
-				Start = TimeLine_BlockStart(*Block)
-				
-				ForEach *Block\Keys()
-					If *Block\Keys()\Track <> Track Or *Block\Keys()\Time < 0 Or *Block\Keys()\Time > *Block\Duration
-						Continue
-					EndIf
-					
-					KeyX = TimeLine_TimeToX(*GadgetData, Start + *Block\Keys()\Time)
-					
-					If Abs(X - KeyX) <= #TimeLine_Key_Grab
-						ProcedureReturn @*Block\Keys()
-					EndIf
-				Next
-				
-				ChangeCurrentElement(\Lines()\MediaBlocks(), *Block)
-			Until Not PreviousElement(\Lines()\MediaBlocks())
+			ElseIf Hit\Row
+				*Key = TimeLine_NearKey(*GadgetData, Hit\Row\Keys(), Start, *Block\Duration, -1, X)
+			ElseIf Hit\Track > -1
+				*Key = TimeLine_NearKey(*GadgetData, *Block\Keys(), Start, *Block\Duration, Hit\Track, X)
+			EndIf
+			
+			If *Key
+				ProcedureReturn *Key
+			EndIf
+		EndIf
+		
+		If TimeLine_LineAt(*GadgetData, Y) > -1 And ListSize(\Lines()\Markers())
+			RowY = TimeLine_LineTop(*GadgetData, @\Lines())
+			If Not *Block Or Y < RowY + #TimeLine_Body_BlockMargin + #TimeLine_Marker_Flag
+				ProcedureReturn TimeLine_NearKey(*GadgetData, \Lines()\Markers(), 0, \Duration, -1, X)
+			EndIf
 		EndIf
 	EndWith
 	
 	ProcedureReturn #Null
+EndProcedure
+
+Procedure TimeLine_SelectSummary(*GadgetData.TimeLineData, *Key.TimeLine_Key)
+	Protected *Block.TimeLine_Block = *Key\Block, Time = *Key\Time
+	
+	ForEach *Block\Keys()
+		If *Block\Keys()\Time = Time
+			TimeLine_SelectKey(*GadgetData, @*Block\Keys(), #True)
+		EndIf
+	Next
+	
+	ForEach *Block\Rows()
+		ForEach *Block\Rows()\Keys()
+			If *Block\Rows()\Keys()\Time = Time
+				TimeLine_SelectKey(*GadgetData, @*Block\Rows()\Keys(), #True)
+			EndIf
+		Next
+	Next
 EndProcedure
 
 Procedure TimeLine_ApplyKeyDrag(*GadgetData.TimeLineData)
@@ -740,11 +1127,11 @@ Procedure TimeLine_ApplyKeyDrag(*GadgetData.TimeLineData)
 		
 		ForEach *Moving()
 			*Key = *Moving()
-			Time = Clamp(*Key\Time + \DragTime, 0, *Key\Block\Duration)
+			Time = Clamp(*Key\Time + \DragTime, 0, TimeLine_KeyLimit(*GadgetData, *Key))
 			
 			If Time <> *Key\Time
 				*Key\Time = Time
-				TimeLine_SortKey(*Key\Block, *Key)
+				TimeLine_ResortKey(*Key)
 				Changed = #True
 			EndIf
 		Next
@@ -758,10 +1145,66 @@ Procedure TimeLine_ApplyKeyDrag(*GadgetData.TimeLineData)
 EndProcedure
 
 ;- Drawing
+Procedure TimeLine_LabelBlock(*GadgetData.TimeLineData, *Line.TimeLine_Line, Hover = #True)
+	Protected *Block.TimeLine_Block
+	
+	If Hover
+		*Block = *GadgetData\HoverBlock
+	EndIf
+	
+	While *Block And *Block\Parent
+		*Block = *Block\Parent
+	Wend
+	
+	If *Block And *Block\ParentLine = *Line
+		ProcedureReturn *Block
+	EndIf
+	
+	ForEach *GadgetData\Selection()
+		*Block = *GadgetData\Selection()
+		While *Block\Parent
+			*Block = *Block\Parent
+		Wend
+		If *Block\ParentLine = *Line
+			ProcedureReturn *Block
+		EndIf
+	Next
+	
+	ForEach *Line\MediaBlocks()
+		If ListSize(*Line\MediaBlocks()\Rows())
+			ProcedureReturn *Line\MediaBlocks()
+		EndIf
+	Next
+	
+	ProcedureReturn #Null
+EndProcedure
+
+Procedure TimeLine_Redraw_RowLabels(*GadgetData.TimeLineData, *Block.TimeLine_Block, X, Y)
+	Protected RowY
+	
+	If ListSize(*Block\Rows()) And Not *Block\Folded
+		RowY = Y + *Block\Top + TimeLine_HeaderHeight(*Block)
+		
+		ForEach *Block\Rows()
+			MovePathCursor(X + #TimeLine_List_Width - #TimeLine_List_TextMargin - VectorTextWidth(*Block\Rows()\Text), RowY + (#TimeLine_Body_RowHeight - VectorTextHeight(*Block\Rows()\Text)) * 0.5)
+			DrawVectorText(*Block\Rows()\Text)
+			RowY + #TimeLine_Body_RowHeight
+		Next
+	EndIf
+	
+	If *Block\Container
+		ForEach *Block\Children()
+			TimeLine_Redraw_RowLabels(*GadgetData, *Block\Children(), X, Y)
+		Next
+	EndIf
+EndProcedure
+
 Procedure TimeLine_Redraw_ListItem(*GadgetData.TimeLineData, X, Y, State)
-	Protected BandY, Band, Kind, Name.s
+	Protected BandY, Band, Kind, Name.s, Indent, *Block.TimeLine_Block
 	
 	With *GadgetData
+		Indent = \Lines()\Indent * #TimeLine_List_IndentWidth
+		
 		If State > #Cold
 			AddPathBox(X, Y, #TimeLine_List_Width - 0.5, \Lines()\Height)
 			VectorSourceColor(\ThemeData\ShadeColor[State])
@@ -774,7 +1217,7 @@ Procedure TimeLine_Redraw_ListItem(*GadgetData.TimeLineData, X, Y, State)
 			Else
 				VectorSourceColor(\ThemeData\TextColor[State])
 			EndIf
-			DrawFold(X + #TimeLine_List_TextMargin, Y + (#TimeLine_List_LineHeight - #TimeLine_List_FoldWidth) * 0.5, #TimeLine_List_FoldWidth, Bool(\Lines()\Fold = #TimeLine_Folded))
+			DrawFold(X + #TimeLine_List_TextMargin + Indent, Y + (#TimeLine_List_LineHeight - #TimeLine_List_FoldWidth) * 0.5, #TimeLine_List_FoldWidth, Bool(\Lines()\Fold = #TimeLine_Folded))
 		EndIf
 		
 		If State = #Cold
@@ -783,24 +1226,30 @@ Procedure TimeLine_Redraw_ListItem(*GadgetData.TimeLineData, X, Y, State)
 			VectorSourceColor(\ThemeData\TextColor[State])
 		EndIf
 		
-		DrawVectorTextBlock(@\Lines()\Text, X + #TimeLine_List_TextIndent, Y)
+		DrawVectorTextBlock(@\Lines()\Text, X + #TimeLine_List_TextIndent + Indent, Y)
 		
-		If \Lines()\Fold = #TimeLine_Unfolded ;{ Name each band the body grew by, right against the column edge
-			BandY = Y + #TimeLine_List_LineHeight
+		If \Lines()\Fold = #TimeLine_Unfolded ;{ Name each row the body grew by, right against the column edge
 			VectorFont(TimeLine_Font)
+			VectorSourceColor(SetAlpha(\ThemeData\TextColor[State], 170))
+			*Block = TimeLine_LabelBlock(*GadgetData, @\Lines())
 			
-			For Band = 0 To \Lines()\SubRows - 1
-				Kind = TimeLine_BandKind(@\Lines(), Band)
+			If *Block And (ListSize(*Block\Rows()) Or Not \Lines()\SubRows)
+				TimeLine_Redraw_RowLabels(*GadgetData, *Block, X, Y)
+			Else
+				BandY = Y + #TimeLine_Body_BlockMargin + #TimeLine_Body_BlockHeight
 				
-				If Kind > -1
-					Name = \TrackName[Kind]
-					VectorSourceColor(SetAlpha(\ThemeData\TextColor[State], 170))
-					MovePathCursor(X + #TimeLine_List_Width - #TimeLine_List_TextMargin - VectorTextWidth(Name), BandY + (#TimeLine_Body_SubRowHeight - VectorTextHeight(Name)) * 0.5)
-					DrawVectorText(Name)
-				EndIf
-				
-				BandY + #TimeLine_Body_SubRowHeight
-			Next
+				For Band = 0 To \Lines()\SubRows - 1
+					Kind = TimeLine_BandKind(@\Lines(), Band)
+					
+					If Kind > -1
+						Name = \TrackName[Kind]
+						MovePathCursor(X + #TimeLine_List_Width - #TimeLine_List_TextMargin - VectorTextWidth(Name), BandY + (#TimeLine_Body_SubRowHeight - VectorTextHeight(Name)) * 0.5)
+						DrawVectorText(Name)
+					EndIf
+					
+					BandY + TimeLine_BandHeight(@\Lines(), Band)
+				Next
+			EndIf
 			;}
 		EndIf
 		
@@ -823,9 +1272,33 @@ Procedure TimeLine_DrawHatch(X, Y, Width, Height)
 	FillPath()
 EndProcedure
 
-Procedure TimeLine_Redraw_Keys(*GadgetData.TimeLineData, *Block.TimeLine_Block, Track, X, Y, Width, Alpha)
-	Protected KeyX.d, CY.d = Y + #TimeLine_Body_SubRowHeight * 0.5, Start = TimeLine_BlockStart(*Block)
-	Protected Previous = -1, Gap = 1 << 30, Drawn, Time, Ratio.d = 1, NewStart, NewDuration
+Procedure TimeLine_AddKeyPath(X.d, Y.d, Size.d, Shape, Gap)
+	If Gap < Size * 2 + 3
+		If Gap >= #TimeLine_Key_Dot * 2 + 2
+			AddPathCircle(X, Y, Min(#TimeLine_Key_Dot, Size))
+		Else
+			AddPathCircle(X, Y, #TimeLine_Key_Pip)
+		EndIf
+		ProcedureReturn
+	EndIf
+	
+	Select Shape
+		Case #TimeLine_Key_Held
+			AddPathBox(X - Size * 0.75, Y - Size * 0.75, Size * 1.5, Size * 1.5)
+		Case #TimeLine_Key_Curve
+			AddPathCircle(X, Y, Size * 0.85)
+		Default
+			MovePathCursor(X, Y - Size)
+			AddPathLine(Size, Size, #PB_Path_Relative)
+			AddPathLine(- Size, Size, #PB_Path_Relative)
+			AddPathLine(- Size, - Size, #PB_Path_Relative)
+			ClosePath()
+	EndSelect
+EndProcedure
+
+Procedure TimeLine_Redraw_Keys(*GadgetData.TimeLineData, *Block.TimeLine_Block, List Keys.TimeLine_Key(), Track, X, Width, CY.d, Size.d, Alpha, Color)
+	Protected KeyX.d, Start = TimeLine_BlockStart(*Block), Previous = -1, Gap = 1 << 30, Time, Ratio.d = 1, NewStart, NewDuration
+	Protected Pass, Plain, Special, Count
 	
 	With *GadgetData
 		If \Action = #TimeLine_Action_BlockResize And \ScaleContents And *Block\Selected And *Block\Duration > 0
@@ -833,215 +1306,350 @@ Procedure TimeLine_Redraw_Keys(*GadgetData.TimeLineData, *Block.TimeLine_Block, 
 			Ratio = NewDuration / *Block\Duration
 			Start + NewStart - *Block\Postion
 		EndIf
-		ForEach *Block\Keys()
+		
+		ForEach Keys()
 			; A key the trim left outside the span is kept but not shown, so it takes no part here.
-			If *Block\Keys()\Track <> Track Or *Block\Keys()\Time < 0 Or *Block\Keys()\Time > *Block\Duration
+			If (Track > -1 And Keys()\Track <> Track) Or Keys()\Time < 0 Or Keys()\Time > *Block\Duration
 				Continue
 			ElseIf Previous > -1
-				Gap = Min(Gap, (*Block\Keys()\Time - Previous) * \Scale)
+				Gap = Min(Gap, (Keys()\Time - Previous) * \Scale)
 			EndIf
 			
-			Previous = *Block\Keys()\Time
+			Previous = Keys()\Time
 		Next
 		
-		ForEach *Block\Keys()
-			If *Block\Keys()\Track <> Track Or *Block\Keys()\Time < 0 Or *Block\Keys()\Time > *Block\Duration
-				Continue
+		If Not Color
+			Color = \ThemeData\TextColor[*Block\State]
+		EndIf
+		
+		For Pass = 0 To 1
+			ForEach Keys()
+				If (Track > -1 And Keys()\Track <> Track) Or Keys()\Time < 0 Or Keys()\Time > *Block\Duration
+					Continue
+				EndIf
+				
+				Plain = Bool(Not Keys()\Selected And @Keys() <> \HoverKey And Not Keys()\Color)
+				If Plain <> Bool(Pass = 0)
+					Special | Bool(Pass = 0)
+					Continue
+				EndIf
+				
+				Time = Round(Keys()\Time * Ratio, #PB_Round_Nearest)
+				
+				If Keys()\Selected And \Action = #TimeLine_Action_KeyDrag
+					Time = Clamp(Time + \DragTime, 0, *Block\Duration)
+				EndIf
+				
+				KeyX = \OriginX + TimeLine_TimeToX(*GadgetData, Start + Time) + 0.5
+				
+				If KeyX < X - Size Or KeyX > X + Width + Size
+					Continue
+				EndIf
+				
+				TimeLine_AddKeyPath(KeyX, CY, Size, Keys()\Shape, Gap)
+				Count + 1
+				
+				If Pass = 1
+					If Keys()\Selected
+						VectorSourceColor(SetAlpha(\ThemeData\Special3[#Warm], Alpha))
+					ElseIf @Keys() = \HoverKey
+						VectorSourceColor(SetAlpha(\ThemeData\TextColor[#Hot], Alpha))
+					Else
+						VectorSourceColor(SetAlpha(Keys()\Color, Alpha))
+					EndIf
+					FillPath()
+				EndIf
+			Next
+			
+			If Pass = 0 And Count
+				VectorSourceColor(SetAlpha(Color, Alpha))
+				FillPath()
 			EndIf
 			
-			Time = Round(*Block\Keys()\Time * Ratio, #PB_Round_Nearest)
+			If Not Special
+				Break
+			EndIf
+		Next
+	EndWith
+	
+	ProcedureReturn Count
+EndProcedure
+
+Procedure TimeLine_Redraw_Markers(*GadgetData.TimeLineData, List Markers.TimeLine_Key(), Start, Limit, Top, Height, Right, Alpha)
+	Protected KeyX.d, Time, Direction, Width.d
+	
+	With *GadgetData
+		ForEach Markers()
+			Time = Markers()\Time
 			
-			If *Block\Keys()\Selected And \Action = #TimeLine_Action_KeyDrag
-				Time = Clamp(Time + \DragTime, 0, *Block\Duration)
+			If Markers()\Selected And \Action = #TimeLine_Action_KeyDrag
+				Time = Clamp(Time + \DragTime, 0, Limit)
+			ElseIf Time < 0 Or Time > Limit
+				Continue
 			EndIf
 			
 			KeyX = \OriginX + TimeLine_TimeToX(*GadgetData, Start + Time) + 0.5
 			
-			If KeyX < X - #TimeLine_Key_Diamond Or KeyX > X + Width + #TimeLine_Key_Diamond
+			If KeyX < \OriginX + #TimeLine_List_Width - #TimeLine_Marker_Flag Or KeyX > \OriginX + \Width + #TimeLine_Marker_Flag
 				Continue
 			EndIf
 			
-			If Gap >= #TimeLine_Key_Diamond * 2 + 3
-				MovePathCursor(KeyX, CY - #TimeLine_Key_Diamond)
-				AddPathLine(#TimeLine_Key_Diamond, #TimeLine_Key_Diamond, #PB_Path_Relative)
-				AddPathLine(- #TimeLine_Key_Diamond, #TimeLine_Key_Diamond, #PB_Path_Relative)
-				AddPathLine(- #TimeLine_Key_Diamond, - #TimeLine_Key_Diamond, #PB_Path_Relative)
-				ClosePath()
-			ElseIf Gap >= #TimeLine_Key_Dot * 2 + 2
-				AddPathCircle(KeyX, CY, #TimeLine_Key_Dot)
-			Else
-				AddPathCircle(KeyX, CY, #TimeLine_Key_Pip)
-			EndIf
-			
-			If *Block\Keys()\Selected
+			If Markers()\Selected
 				VectorSourceColor(SetAlpha(\ThemeData\Special3[#Warm], Alpha))
-			ElseIf @*Block\Keys() = \HoverKey
+			ElseIf @Markers() = \HoverKey
 				VectorSourceColor(SetAlpha(\ThemeData\TextColor[#Hot], Alpha))
+			ElseIf Markers()\Color
+				VectorSourceColor(SetAlpha(Markers()\Color, Alpha))
 			Else
-				VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Block\State], Alpha))
+				VectorSourceColor(SetAlpha(\ThemeData\Special2[#Cold], Alpha))
 			EndIf
 			
+			Direction = 1
+			If KeyX + #TimeLine_Marker_Flag + 1 > Right
+				Direction = -1
+			EndIf
+			
+			MovePathCursor(KeyX, Top)
+			AddPathLine(0, Height, #PB_Path_Relative)
+			StrokePath(1.5)
+			
+			MovePathCursor(KeyX, Top)
+			AddPathLine(#TimeLine_Marker_Flag * Direction, #TimeLine_Marker_Flag * 0.5, #PB_Path_Relative)
+			AddPathLine(- #TimeLine_Marker_Flag * Direction, #TimeLine_Marker_Flag * 0.5, #PB_Path_Relative)
+			ClosePath()
 			FillPath()
-			Drawn = #True
+			
+			If Markers()\Text <> ""
+				VectorFont(TimeLine_RulerFont)
+				Width = VectorTextWidth(Markers()\Text)
+				If Direction > 0
+					MovePathCursor(KeyX + #TimeLine_Marker_Flag + 2, Top - 1)
+				Else
+					MovePathCursor(KeyX - #TimeLine_Marker_Flag - 2 - Width, Top - 1)
+				EndIf
+				DrawVectorText(Markers()\Text)
+			EndIf
 		Next
 	EndWith
-	
-	ProcedureReturn Drawn
 EndProcedure
 
-Procedure TimeLine_Redraw_Child(*GadgetData.TimeLineData, *Child.TimeLine_Block, ParentStart, X, Y, Width, Alpha)
-	Protected ChildX, ChildWidth, Height = #TimeLine_Body_SubRowHeight - 6
+Procedure TimeLine_Redraw_Block(*GadgetData.TimeLineData, *Block.TimeLine_Block, RowY, Unfolded, Alpha)
+	Protected X, Width, Top, Header, Height, TextX, FoldX, Band, Bands, Kind, Shade, Hatch, Rule, Y, Start, BandHeight, Left, Right, Pin
 	
 	With *GadgetData
-		ChildX = \OriginX + TimeLine_TimeToX(*GadgetData, ParentStart + *Child\Postion)
-		ChildWidth = Max(*Child\Duration * \Scale, 1)
-		
-		If ChildX > X + Width Or ChildX + ChildWidth < X
-			ProcedureReturn #False
-		ElseIf ChildWidth < #TimeLine_Block_MinWidth
-			AddPathBox(ChildX, Y + 3, Max(ChildWidth, 1), Height)
-			VectorSourceColor(SetAlpha(*Child\Color, Alpha))
-			FillPath()
-			ProcedureReturn #True
-		EndIf
-		
-		SaveVectorState()
-		AddPathRoundedBox(ChildX, Y + 3, ChildWidth, Height, 3)
-		VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Alpha))
-		StrokePath(1.4, #PB_Path_Preserve)
-		VectorSourceColor(SetAlpha(\ThemeData\BackColor[*Child\State], Alpha))
-		FillPath(#PB_Path_Preserve)
-		ClipPath()
-		
-		AddPathBox(ChildX, Y + 3, ChildWidth, 3)
-		VectorSourceColor(SetAlpha(*Child\Color, Alpha))
-		FillPath()
-		
-		If ChildWidth > #TimeLine_Block_TextWidth
-			VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Child\State], Alpha))
-			VectorFont(TimeLine_Font)
-			MovePathCursor(Min(Max(ChildX, \OriginX + #TimeLine_List_Width), ChildX + ChildWidth - #TimeLine_Block_TextWidth) + 6, Y + 7)
-			DrawVectorText(*Child\Text)
-		EndIf
-		
-		RestoreVectorState()
-	EndWith
-	
-	ProcedureReturn #True
-EndProcedure
-
-Procedure TimeLine_Redraw_Block(*GadgetData.TimeLineData, *Block.TimeLine_Block, Y, Unfolded)
-	Protected X, Width, Height = #TimeLine_Body_BlockHeight, Alpha = 255, TextX, Bands, Band, Kind, Shade, Hatch, Rule
-	
-	With *GadgetData
-		X = \OriginX + TimeLine_TimeToX(*GadgetData, *Block\Postion)
+		Start = TimeLine_BlockStart(*Block)
+		X = \OriginX + TimeLine_TimeToX(*GadgetData, Start)
+		Pin = \OriginX + TimeLine_PinLeft(*GadgetData, *Block)
 		Width = Max(*Block\Duration * \Scale, 1)
+		Header = TimeLine_HeaderHeight(*Block)
+		Top = RowY + *Block\Top
 		
 		If *Block\Dragged
-			Alpha = 80
+			Alpha = Min(Alpha, 80)
 		EndIf
 		
 		Hatch = Alpha * #TimeLine_Hatch_Alpha / 255
 		Rule = Alpha * #TimeLine_Band_RuleAlpha / 255
 		
-		Y + #TimeLine_Body_BlockMargin
-		
+		Height = Header
 		If Unfolded
-			Bands = TimeLine_BlockBands(*Block)
-			Height + Bands * #TimeLine_Body_SubRowHeight
+			Height = *Block\FrameHeight
 		EndIf
 		
 		If Width < #TimeLine_Block_MinWidth		; no room for chrome, and ClipPath() hates a degenerate rounded box
-			AddPathBox(X, Y, Max(Width, 1), Height)
+			AddPathBox(X, Top, Max(Width, 1), Height)
 			VectorSourceColor(SetAlpha(*Block\Color, Alpha))
 			FillPath()
-			ProcedureReturn
-		EndIf
-		
-		SaveVectorState()
-
-		AddPathRoundedBox(X, Y, Width, Height, #TimeLine_Block_Radius)
-		VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Alpha))
-		StrokePath(1.7, #PB_Path_Preserve)
-		VectorSourceColor(SetAlpha(\ThemeData\BackColor[*Block\State], Alpha))
-		FillPath(#PB_Path_Preserve)
-		ClipPath()
-		
-		AddPathBox(X, Y, Width, 4)
-		VectorSourceColor(SetAlpha(*Block\Color, Alpha))
-		FillPath()
-		
-		If Width > #TimeLine_Block_TextWidth
-			; Pinned to the body's edge so a block scrolled off the left still says what it is, but never past its own end.
-			TextX = Min(Max(X, \OriginX + #TimeLine_List_Width), X + Width - #TimeLine_Block_TextWidth)
+		Else
+			SaveVectorState()
 			
-			If *Block\Icon
-				MovePathCursor(TextX + 6, Y + 10)
-				DrawVectorImage(*Block\Icon, Alpha, #TimeLine_Body_IconSize, #TimeLine_Body_IconSize)
-				TextX + #TimeLine_Block_TextWidth
+			If *Block\Parent
+				AddPathRoundedBox(X, Top, Width, Height, 3)
+				VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Alpha))
+				StrokePath(1.4, #PB_Path_Preserve)
 			Else
-				TextX + 8
+				AddPathRoundedBox(X, Top, Width, Height, #TimeLine_Block_Radius)
+				VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Alpha))
+				StrokePath(1.7, #PB_Path_Preserve)
 			EndIf
+			VectorSourceColor(SetAlpha(\ThemeData\BackColor[*Block\State], Alpha))
+			FillPath(#PB_Path_Preserve)
+			ClipPath()
 			
-			VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Block\State], Alpha))
-			VectorFont(TimeLine_Font)
-			MovePathCursor(TextX, Y + 14)
-			DrawVectorText(*Block\Text)
-		EndIf
-		
-		Y + #TimeLine_Body_BlockHeight
-		
-		For Band = 0 To Bands - 1
-			Kind = TimeLine_BandKind(*Block\ParentLine, Band)
-			
-			Shade = #TimeLine_Band_Alpha
-			If Band % 2
-				Shade = #TimeLine_Band_AltAlpha
-			EndIf
-			
-			AddPathBox(X, Y, Width, #TimeLine_Body_SubRowHeight)
-			VectorSourceColor(SetAlpha(\ThemeData\ShadeColor[#Cold], Shade))
+			AddPathBox(X, Top, Width, 4 - Bool(*Block\Parent))
+			VectorSourceColor(SetAlpha(*Block\Color, Alpha))
 			FillPath()
 			
-			MovePathCursor(X, Y + 0.5)					; a hairline, so a tall stack of bands still reads as separate rows
-			AddPathLine(Width, 0, #PB_Path_Relative)
-			VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Rule))
-			StrokePath(1)
+			If Width > #TimeLine_Block_TextWidth
+				; Pinned to the body's edge so a block scrolled off the left still says what it is, but never past its own end.
+				TextX = Min(Max(X, Pin), X + Width - #TimeLine_Block_TextWidth)
+				FoldX = TimeLine_FoldX(*GadgetData, *Block)
+				
+				If FoldX > -1
+					VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Block\State], Alpha))
+					DrawFold(\OriginX + FoldX, Top + (Header - #TimeLine_Fold_Size) * 0.5, #TimeLine_Fold_Size, *Block\Folded)
+					TextX + #TimeLine_Fold_Size + 4
+				EndIf
+				
+				If *Block\Parent
+					TextX + 6
+					VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Block\State], Alpha))
+					VectorFont(TimeLine_Font)
+					MovePathCursor(TextX, Top + 4)
+					DrawVectorText(*Block\Text)
+				Else
+					If *Block\Icon
+						MovePathCursor(TextX + 6, Top + 10)
+						DrawVectorImage(*Block\Icon, Alpha, #TimeLine_Body_IconSize, #TimeLine_Body_IconSize)
+						TextX + #TimeLine_Block_TextWidth
+					Else
+						TextX + 8
+					EndIf
+					
+					VectorSourceColor(SetAlpha(\ThemeData\TextColor[*Block\State], Alpha))
+					VectorFont(TimeLine_Font)
+					MovePathCursor(TextX, Top + 14)
+					DrawVectorText(*Block\Text)
+				EndIf
+			EndIf
 			
-			If Kind = #TimeLine_Track_Content ;{ Children, or hatching where this block holds none
-				If *Block\Container
-					ForEach *Block\Children()
-						TimeLine_Redraw_Child(*GadgetData, *Block\Children(), *Block\Postion, X, Y, Width, Alpha)
+			If TimeLine_ShowsSummary(*Block) ;{ Keys merged along the foot of the bar
+				TimeLine_Redraw_Keys(*GadgetData, *Block, *Block\Keys(), -1, X, Width, Top + Header - 5, 3, Alpha, 0)
+				ForEach *Block\Rows()
+					TimeLine_Redraw_Keys(*GadgetData, *Block, *Block\Rows()\Keys(), -1, X, Width, Top + Header - 5, 3, Alpha, *Block\Rows()\Color)
+				Next
+				;}
+			EndIf
+			
+			Y = Top + Header
+			
+			If Not Unfolded
+			ElseIf ListSize(*Block\Rows()) = 0 And *Block\ParentLine ;{ Six-track bands, shared with the line
+				Bands = TimeLine_BlockBands(*Block)
+				
+				For Band = 0 To Bands - 1
+					Kind = TimeLine_BandKind(*Block\ParentLine, Band)
+					BandHeight = TimeLine_BandHeight(*Block\ParentLine, Band)
+					
+					Shade = #TimeLine_Band_Alpha
+					If Band % 2
+						Shade = #TimeLine_Band_AltAlpha
+					EndIf
+					
+					AddPathBox(X, Y, Width, BandHeight)
+					VectorSourceColor(SetAlpha(\ThemeData\ShadeColor[#Cold], Shade))
+					FillPath()
+					
+					MovePathCursor(X, Y + 0.5)					; a hairline, so a tall stack of bands still reads as separate rows
+					AddPathLine(Width, 0, #PB_Path_Relative)
+					VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Rule))
+					StrokePath(1)
+					
+					If Kind = #TimeLine_Track_Content ;{ Children, drawn after, or hatching where this block holds none
+						If *Block\Container
+							If \DragParent = *Block
+								AddPathBox(X, Y, Width, BandHeight)
+								VectorSourceColor(SetAlpha(\ThemeData\TextColor[#Hot], 40))
+								FillPath()
+							EndIf
+						Else
+							VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Hatch))
+							TimeLine_DrawHatch(X, Y, Width, BandHeight)
+						EndIf
+						;}
+					ElseIf *Block\Tracks & (1 << Kind) ;{ A track this block animates
+						TimeLine_Redraw_Keys(*GadgetData, *Block, *Block\Keys(), Kind, X, Width, Y + #TimeLine_Body_SubRowHeight * 0.5, #TimeLine_Key_Diamond, Alpha, 0)
+						;}
+					Else;{ A track it does not
+						VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Hatch))
+						TimeLine_DrawHatch(X, Y, Width, BandHeight)
+						;}
+					EndIf
+					
+					Y + BandHeight
+				Next
+				;}
+			Else ;{ Its own rows, then its children
+				If Not *Block\Folded
+					ForEach *Block\Rows()
+						Shade = #TimeLine_Band_Alpha
+						If ListIndex(*Block\Rows()) % 2
+							Shade = #TimeLine_Band_AltAlpha
+						EndIf
+						
+						AddPathBox(X, Y, Width, #TimeLine_Body_RowHeight)
+						VectorSourceColor(SetAlpha(\ThemeData\ShadeColor[#Cold], Shade))
+						FillPath()
+						
+						MovePathCursor(X, Y + 0.5)
+						AddPathLine(Width, 0, #PB_Path_Relative)
+						VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Rule))
+						StrokePath(1)
+						
+						If Width > #TimeLine_Row_LabelWidth And *Block <> \ListedBlock
+							VectorFont(TimeLine_RulerFont)
+							VectorSourceColor(SetAlpha(\ThemeData\TextColor[#Cold], Alpha * 110 / 255))
+							MovePathCursor(Max(X, Pin) + 9, Y +(#TimeLine_Body_RowHeight - VectorTextHeight(*Block\Rows()\Text)) * 0.5)
+							DrawVectorText(*Block\Rows()\Text)
+						EndIf
+						
+						TimeLine_Redraw_Keys(*GadgetData, *Block, *Block\Rows()\Keys(), -1, X, Width, Y + #TimeLine_Body_RowHeight * 0.5, 4, Alpha, *Block\Rows()\Color)
+						Y + #TimeLine_Body_RowHeight
 					Next
+				EndIf
+				
+				If *Block\Container
+					AddPathBox(X, Y, Width, *Block\ContentHeight)
+					VectorSourceColor(SetAlpha(\ThemeData\ShadeColor[#Cold], #TimeLine_Band_Alpha))
+					FillPath()
+					
+					MovePathCursor(X, Y + 0.5)
+					AddPathLine(Width, 0, #PB_Path_Relative)
+					VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Rule))
+					StrokePath(1)
 					
 					If \DragParent = *Block
-						AddPathBox(X, Y, Width, #TimeLine_Body_SubRowHeight)
+						AddPathBox(X, Y, Width, *Block\ContentHeight)
 						VectorSourceColor(SetAlpha(\ThemeData\TextColor[#Hot], 40))
 						FillPath()
 					EndIf
-				Else
-					VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Hatch))
-					TimeLine_DrawHatch(X, Y, Width, #TimeLine_Body_SubRowHeight)
 				EndIf
-				;}
-			ElseIf *Block\Tracks & (1 << Kind) ;{ A track this block animates
-				TimeLine_Redraw_Keys(*GadgetData, *Block, Kind, X, Y, Width, Alpha)
-				;}
-			Else;{ A track it does not
-				VectorSourceColor(SetAlpha(\ThemeData\LineColor[#Cold], Hatch))
-				TimeLine_DrawHatch(X, Y, Width, #TimeLine_Body_SubRowHeight)
 				;}
 			EndIf
 			
-			Y + #TimeLine_Body_SubRowHeight
-		Next
+			If ListSize(*Block\Markers())
+				TimeLine_Redraw_Markers(*GadgetData, *Block\Markers(), Start, *Block\Duration, Top, Header, X + Width, Alpha)
+			EndIf
+			
+			RestoreVectorState()
+		EndIf
 		
-		RestoreVectorState()
+		If Unfolded And *Block\Container And ListSize(*Block\Children()) ;{ Children over it, faded where they run outside its span
+			ForEach *Block\Children()
+				TimeLine_Redraw_Block(*GadgetData, *Block\Children(), RowY, #True, Alpha)
+			Next
+			
+			Left = \OriginX + TimeLine_TimeToX(*GadgetData, Start + *Block\ExtentStart)
+			Right = \OriginX + TimeLine_TimeToX(*GadgetData, Start + *Block\ExtentEnd)
+			Y = Top + *Block\ContentY
+			
+			If Left < X
+				AddPathBox(Left, Y, X - Left, *Block\ContentHeight)
+			EndIf
+			If Right > X + Width
+				AddPathBox(X + Width, Y, Right - X - Width, *Block\ContentHeight)
+			EndIf
+			If Left < X Or Right > X + Width
+				VectorSourceColor(SetAlpha(\ThemeData\ShadeColor[#Cold], 160))
+				FillPath()
+			EndIf
+			;}
+		EndIf
 	EndWith
 EndProcedure
 
 Procedure TimeLine_Redraw_Row(*GadgetData.TimeLineData, X, Y, State, Alt)
-	Protected Left, Right
+	Protected Left, Right, Unfolded, Start, *Block.TimeLine_Block
 	
 	With *GadgetData
 		AddPathBox(X, Y, \BodyWidth, \Lines()\Height)
@@ -1059,14 +1667,27 @@ Procedure TimeLine_Redraw_Row(*GadgetData.TimeLineData, X, Y, State, Alt)
 		
 		Left = \HScrollBar\State
 		Right = Left + Ceil(\BodyWidth / \Scale) + 1
+		Unfolded = Bool(\Lines()\Fold = #TimeLine_Unfolded)
+		\ListedBlock = TimeLine_LabelBlock(*GadgetData, @\Lines(), #False)
 		
 		ForEach \Lines()\MediaBlocks()
-			If \Lines()\MediaBlocks()\Postion > Right
-				Break
-			ElseIf \Lines()\MediaBlocks()\Postion + \Lines()\MediaBlocks()\Duration >= Left
-				TimeLine_Redraw_Block(*GadgetData, \Lines()\MediaBlocks(), Y, Bool(\Lines()\Fold = #TimeLine_Unfolded))
+			*Block = \Lines()\MediaBlocks()
+			Start = *Block\Postion
+			
+			If Unfolded
+				If Start + *Block\ExtentStart > Right Or Start + *Block\ExtentEnd < Left
+					Continue
+				EndIf
+			ElseIf Start > Right Or Start + *Block\Duration < Left
+				Continue
 			EndIf
+			
+			TimeLine_Redraw_Block(*GadgetData, *Block, Y, Unfolded, 255)
 		Next
+		
+		If ListSize(\Lines()\Markers())
+			TimeLine_Redraw_Markers(*GadgetData, \Lines()\Markers(), 0, \Duration, Y, \Lines()\Height, X + \BodyWidth - #TimeLine_TrackBarThickness, 255)
+		EndIf
 		
 		RestoreVectorState()
 	EndWith
@@ -1099,32 +1720,45 @@ Procedure TimeLine_Redraw_Preview(*GadgetData.TimeLineData)
 					Continue
 			EndSelect
 			
-			*Line = *Block\ParentLine
-			Index = -1
-			
-			If \Action = #TimeLine_Action_BlockDrag And \DragParent
-				Index = \DropLine						; dropping into a container: the band belongs to the target line
-			ElseIf *Line
-				ForEach \Lines()
-					If @\Lines() = *Line
-						Index = Clamp(ListIndex(\Lines()) + \DragLine, 0, ListSize(\Lines()) - 1)
-						Break
-					EndIf
-				Next
-			EndIf
-			
-			If Index < 0 Or Not SelectElement(\Lines(), Index)
-				Continue
-			EndIf
-			
-			Y = \OriginY + \Lines()\Y - \VScrollBar\State + #TimeLine_Header_Height + #TimeLine_Body_BlockMargin
-			Height = #TimeLine_Body_BlockHeight
-			
-			If \DragParent
-				Y + #TimeLine_Body_BlockHeight + 3
-				Height = #TimeLine_Body_SubRowHeight - 6
-			Else
-				Height + TimeLine_BlockBands(*Block) * #TimeLine_Body_SubRowHeight
+			If \Action = #TimeLine_Action_BlockDrag And \DragParent ;{ Into a container's children
+				*Line = \DragParent\OwnerLine
+				If Not *Line
+					Continue
+				EndIf
+				Y = \OriginY + TimeLine_LineTop(*GadgetData, *Line) + \DragParent\Top + \DragParent\ContentY + #TimeLine_Body_LaneGap
+				Height = #TimeLine_Body_ChildHeight
+				;}
+			ElseIf *Block\Parent And (\Action = #TimeLine_Action_BlockResize Or ListSize(\Selection()) > 1) ;{ Staying in its parent
+				*Line = *Block\OwnerLine
+				If Not *Line Or *Line\Fold <> #TimeLine_Unfolded
+					Continue
+				EndIf
+				Y = \OriginY + TimeLine_LineTop(*GadgetData, *Line) + *Block\Top
+				Height = *Block\FrameHeight
+				;}
+			Else ;{ On a line
+				*Line = *Block\ParentLine
+				Index = \DropLine
+				
+				If *Line
+					ForEach \Lines()
+						If @\Lines() = *Line
+							Index = Clamp(ListIndex(\Lines()) + \DragLine, 0, ListSize(\Lines()) - 1)
+							Break
+						EndIf
+					Next
+				EndIf
+				
+				If Index < 0 Or Not SelectElement(\Lines(), Index)
+					Continue
+				EndIf
+				
+				Y = \OriginY + TimeLine_LineTop(*GadgetData, @\Lines()) + #TimeLine_Body_BlockMargin
+				Height = #TimeLine_Body_BlockHeight
+				If *Line And *Line\Fold = #TimeLine_Unfolded
+					Height = *Block\FrameHeight
+				EndIf
+				;}
 			EndIf
 			
 			X = \OriginX + TimeLine_TimeToX(*GadgetData, Start)
@@ -1372,27 +2006,12 @@ Procedure TimeLine_Redraw_BodyCache(*GadgetData.TimeLineData)
 	EndWith
 EndProcedure
 
-Procedure TimeLine_Redraw_Body(*GadgetData.TimeLineData)
-	Protected X
-
+Procedure TimeLine_Redraw_Overlays(*GadgetData.TimeLineData)
 	With *GadgetData
-		SaveVectorState()
-		X = \OriginX + #TimeLine_List_Width
-		AddPathBox(X, \OriginY + #TimeLine_Header_Height, \BodyWidth, \BodyHeight)
-		ClipPath()
-
-		If \InDraw And \BodyCacheValid And \BodyCache
-			MovePathCursor(X, \OriginY + #TimeLine_Header_Height)
-			DrawVectorImage(ImageID(\BodyCache), 255, \BodyWidth, \BodyHeight)
-		Else
-			TimeLine_Redraw_BodyContent(*GadgetData)	; a bare RedrawObject(), or no cache yet: paint direct, and the next TimeLine_Draw rebuilds the cache
-			\BodyCacheValid = #False
-		EndIf
-
 		If \Action = #TimeLine_Action_BlockDrag Or \Action = #TimeLine_Action_BlockResize
 			TimeLine_Redraw_Preview(*GadgetData)
 		EndIf
-
+		
 		TimeLine_Redraw_Player(*GadgetData, #False)
 		
 		If \VisibleVerticalScrollBar
@@ -1402,6 +2021,33 @@ Procedure TimeLine_Redraw_Body(*GadgetData.TimeLineData)
 		If \VisibleHorizontalScrollBar
 			\HScrollBar\Redraw(\HScrollBar)
 		EndIf
+	EndWith
+EndProcedure
+
+Procedure TimeLine_Redraw_Body(*GadgetData.TimeLineData)
+	Protected X
+	
+	With *GadgetData
+		SaveVectorState()
+		X = \OriginX + #TimeLine_List_Width
+		AddPathBox(X, \OriginY + #TimeLine_Header_Height, \BodyWidth, \BodyHeight)
+		ClipPath()
+		
+		If \InDraw And \BodyCacheValid And \BodyCache
+			CompilerIf #PB_Compiler_OS = #PB_OS_Windows
+				\BlitPending = #True	; DrawVectorImage costs ~20 ms here: TimeLine_Draw blits it once this context closes
+			CompilerElse
+				MovePathCursor(X, \OriginY + #TimeLine_Header_Height)
+				DrawVectorImage(ImageID(\BodyCache), 255, \BodyWidth, \BodyHeight)
+			CompilerEndIf
+		Else
+			TimeLine_Redraw_BodyContent(*GadgetData)	; a bare RedrawObject(), or no cache yet: paint direct, and the next TimeLine_Draw rebuilds the cache
+			\BodyCacheValid = #False
+		EndIf
+		
+		If Not \BlitPending
+			TimeLine_Redraw_Overlays(*GadgetData)
+		EndIf
 		
 		RestoreVectorState()
 	EndWith
@@ -1409,8 +2055,8 @@ EndProcedure
 
 Procedure TimeLine_Redraw(*GadgetData.TimeLineData)
 	With *GadgetData
-		If Not (\RedrawAll Or \RedrawList Or \RedrawHeader Or \RedrawBody Or \RedrawPlayer)
-			\RedrawAll = #True					; a bare RedrawObject() - SetGadgetColor, Freeze, ... - means all of it
+		If Not \InDraw
+			\RedrawAll = #True					; a bare RedrawObject() - SetGadgetColor, Freeze, ... - has just cleared the whole canvas
 		EndIf
 		
 		If \Border
@@ -1458,21 +2104,59 @@ EndProcedure
 
 Procedure TimeLine_Draw(*GadgetData.TimeLineData)
 	; Every path that dirties a flag ends here, so none of them repeat the drawing dance.
+	Protected Scale.d, X, Y
+	
 	With *GadgetData
 		If \Freeze Or \Width <= 0 Or \Height <= 0
 			ProcedureReturn
 		ElseIf Not (\RedrawAll Or \RedrawList Or \RedrawHeader Or \RedrawBody Or \RedrawPlayer)
 			ProcedureReturn
 		EndIf
-
+		
 		If \RedrawAll Or \RedrawBody Or Not \BodyCacheValid	; the content changed, or was never cached: paint it into the cache first, before the canvas context opens
 			TimeLine_Redraw_BodyCache(*GadgetData)
 		EndIf
-
+		
 		\InDraw = #True
 		StartCanvasVectorDrawing(\Gadget)
 		TimeLine_Redraw(*GadgetData)
 		StopVectorDrawing()
+		
+		If \BlitPending ;{ The cached body, then what floats over it
+			\BlitPending = #False
+			Scale = CanvasScale(\Gadget)
+			X = \OriginX + #TimeLine_List_Width
+			Y = \OriginY + #TimeLine_Header_Height
+			
+			If StartDrawing(CanvasOutput(\Gadget))
+				DrawImage(ImageID(\BodyCache), Round(X * Scale, #PB_Round_Nearest), Round(Y * Scale, #PB_Round_Nearest))
+				StopDrawing()
+			EndIf
+			
+			StartCanvasVectorDrawing(\Gadget)
+			AddPathBox(X, Y, \BodyWidth, \BodyHeight)
+			ClipPath()
+			
+			If \ThemeData\CornerRadius							; the blit is square: give the rounded corner back
+				AddPathBox(\OriginX, \OriginY, \Width, \Height)
+				AddPathRoundedBox(\OriginX, \OriginY, \Width, \Height, \ThemeData\CornerRadius, \CornerType)
+				VectorSourceColor(\ThemeData\WindowColor)
+				FillPath()
+				
+				If \Border
+					AddPathRoundedBox(\OriginX + 1, \OriginY + 1, \Width - 2, \Height - 2, \ThemeData\CornerRadius, \CornerType)
+					VectorSourceColor(\ThemeData\LineColor[#Cold])
+					StrokePath(2)
+				EndIf
+			EndIf
+			
+			AddPathRoundedBox(\OriginX, \OriginY, \Width, \Height, \ThemeData\CornerRadius, \CornerType)
+			ClipPath()
+			TimeLine_Redraw_Overlays(*GadgetData)
+			StopVectorDrawing()
+			;}
+		EndIf
+		
 		\InDraw = #False
 	EndWith
 EndProcedure
@@ -1584,7 +2268,7 @@ Procedure TimeLine_BeginEdit(*GadgetData.TimeLineData)
 		\String\String = \Lines()\Text\OriginalText
 		String_ProcessString(\String)
 		
-		\String\OriginX = \Lines()\Text\TextX + #TimeLine_List_TextIndent + \Border
+		\String\OriginX = \Lines()\Text\TextX + #TimeLine_List_TextIndent + \Lines()\Indent * #TimeLine_List_IndentWidth + \Border
 		; Same as the VerticalList: TextX is in the origin, so take it off the width.
 		\String\Width = \Lines()\Text\Width - \Lines()\Text\TextX
 		\String\OriginY = #TimeLine_Header_Height + \Lines()\Y + \Lines()\Text\TextY + \Border - \VScrollBar\State
@@ -1617,7 +2301,7 @@ Procedure TimeLine_EndEdit(*GadgetData.TimeLineData, Keep)
 			If \Lines()\Text\OriginalText <> \String\String
 				\Lines()\Text\OriginalText = \String\String
 				PrepareVectorTextBlock(@\Lines()\Text)
-				PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_ItemTextChange)
+				PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_ItemTextChange, \State)
 			EndIf
 		EndIf
 		
@@ -1702,6 +2386,28 @@ Procedure TimeLine_DetachBlock(*GadgetData.TimeLineData, *Block.TimeLine_Block)
 	EndWith
 EndProcedure
 
+Procedure TimeLine_AncestorSelected(*Block.TimeLine_Block)
+	While *Block\Parent
+		*Block = *Block\Parent
+		If *Block\Selected
+			ProcedureReturn #True
+		EndIf
+	Wend
+	
+	ProcedureReturn #False
+EndProcedure
+
+Procedure TimeLine_IsWithin(*Block.TimeLine_Block, *Ancestor.TimeLine_Block)
+	While *Block
+		If *Block = *Ancestor
+			ProcedureReturn #True
+		EndIf
+		*Block = *Block\Parent
+	Wend
+	
+	ProcedureReturn #False
+EndProcedure
+
 Procedure TimeLine_FreeBlock(*GadgetData.TimeLineData, *Block.TimeLine_Block)
 	With *GadgetData
 		While FirstElement(*Block\Children())
@@ -1753,13 +2459,7 @@ Procedure TimeLine_ApplyDrag(*GadgetData.TimeLineData)
 				If \ScaleContents
 					TimeLine_ScaleContents(*Block, Span, Duration)
 				ElseIf Shift
-					ForEach *Block\Keys()
-						*Block\Keys()\Time + Shift
-					Next
-					
-					ForEach *Block\Children()
-						*Block\Children()\Postion + Shift
-					Next
+					TimeLine_ShiftContents(*Block, Shift)
 				EndIf
 				
 				If *Block\Parent
@@ -1772,6 +2472,10 @@ Procedure TimeLine_ApplyDrag(*GadgetData.TimeLineData)
 				Continue
 			EndIf
 			
+			If TimeLine_AncestorSelected(*Block)			; it moves with the selected block it sits in
+				Continue
+			EndIf
+			
 			Start = TimeLine_ClampStart(*GadgetData, *Block, TimeLine_BlockStart(*Block) + \DragTime)
 			*Line = *Block\ParentLine
 			*Target = #Null
@@ -1779,9 +2483,16 @@ Procedure TimeLine_ApplyDrag(*GadgetData.TimeLineData)
 			If \DragParent And ListSize(*Moving()) = 1 And \DragParent <> *Block
 				TimeLine_DetachBlock(*GadgetData, *Block)
 				*Block\Parent = \DragParent
-				*Block\Postion = Max(Start - \DragParent\Postion, 0)
+				*Block\Postion = Start - TimeLine_BlockStart(\DragParent)
 				TimeLine_SortChild(\DragParent, *Block)
 				Changed = #True
+				Continue
+			ElseIf *Block\Parent And ListSize(*Moving()) > 1
+				If Start <> TimeLine_BlockStart(*Block)
+					*Block\Postion = Start - TimeLine_BlockStart(*Block\Parent)
+					TimeLine_SortChild(*Block\Parent, *Block)
+					Changed = #True
+				EndIf
 				Continue
 			EndIf
 			
@@ -1847,7 +2558,7 @@ EndProcedure
 
 ;- Event handling
 Procedure TimeLine_Handle_BodyMove(*GadgetData.TimeLineData, X, Y)
-	Protected Time, Line, Delta, Band, Scale, *Block.TimeLine_Block, *Key.TimeLine_Key, Cursor = #PB_Cursor_Default
+	Protected Time, Line, Delta, Scale, Hit.TimeLine_Hit, *Block.TimeLine_Block, *Key.TimeLine_Key, Cursor = #PB_Cursor_Default
 	
 	With *GadgetData
 		Time = TimeLine_XToTime(*GadgetData, X)
@@ -1924,20 +2635,13 @@ Procedure TimeLine_Handle_BodyMove(*GadgetData.TimeLineData, X, Y)
 				*Block = #Null
 				
 				If ListSize(\Selection()) = 1 And Line > -1
-					; Only offered over a container's sub-band, and never into the block being dragged.
-					*Block = TimeLine_BlockAt(*GadgetData, X, Y)
-					If *Block And *Block\Parent
+					*Block = TimeLine_HitTest(*GadgetData, X, Y, @Hit)
+					If *Block And Not Hit\Content
 						*Block = *Block\Parent
 					EndIf
 					
-					If Not (*Block And *Block\Container) Or *Block = \Selection()
+					If Not (*Block And *Block\Container) Or TimeLine_IsWithin(*Block, \Selection())
 						*Block = #Null
-					ElseIf SelectElement(\Lines(), Line)
-						Band = TimeLine_BandAt(@\Lines(), \Lines()\Y - \VScrollBar\State + #TimeLine_Header_Height, Y)
-						
-						If TimeLine_BandKind(@\Lines(), Band) <> #TimeLine_Track_Content
-							*Block = #Null
-						EndIf
 					EndIf
 				EndIf
 				
@@ -1978,6 +2682,7 @@ Procedure TimeLine_Handle_BodyMove(*GadgetData.TimeLineData, X, Y)
 					EndIf
 					
 					\RedrawBody = #True
+					\RedrawList = #True
 				EndIf
 				
 				If *Key							; a key sits inside its block, and takes the pointer from it
@@ -1997,8 +2702,8 @@ Procedure TimeLine_Handle_BodyMove(*GadgetData.TimeLineData, X, Y)
 EndProcedure
 
 Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
-	Protected HoverItem = -1, HoverFold, VScrollBar, HScrollBar, FirstDisplayedItem, LastDisplayedItem, Y, *Data, Zoom, Changed, ReorderWas, ScrollWas
-	Protected Cursor = *GadgetData\EditCursor, CursorWas = Cursor, Time, *Block.TimeLine_Block, *Key.TimeLine_Key
+	Protected HoverItem = -1, HoverFold, VScrollBar, HScrollBar, FirstDisplayedItem, LastDisplayedItem, X, Y, *Data, Zoom, Changed, ReorderWas, ScrollWas
+	Protected Cursor = *GadgetData\EditCursor, CursorWas = Cursor, Time, Summary, Moved, Hit.TimeLine_Hit, *Block.TimeLine_Block, *Key.TimeLine_Key
 	
 	With *GadgetData
 		Select *Event\EventType
@@ -2071,7 +2776,8 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 						
 						If HoverItem > -1 And \Lines()\Fold
 							Y = \Lines()\Y - \VScrollBar\State + #TimeLine_Header_Height
-							If *Event\MouseX >= #TimeLine_List_TextMargin And *Event\MouseX < #TimeLine_List_TextIndent And *Event\MouseY < Y + #TimeLine_List_LineHeight
+							X = *Event\MouseX - \Lines()\Indent * #TimeLine_List_IndentWidth
+							If X >= #TimeLine_List_TextMargin And X < #TimeLine_List_TextIndent And *Event\MouseY < Y + #TimeLine_List_LineHeight
 								HoverFold = #True
 							EndIf
 						EndIf
@@ -2245,10 +2951,19 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 						EndIf
 					Else
 						TimeLine_EndEdit(*GadgetData, #True)
-						*Key = TimeLine_KeyAt(*GadgetData, *Event\MouseX, *Event\MouseY)
-						*Block = TimeLine_BlockAt(*GadgetData, *Event\MouseX, *Event\MouseY)
+						*Key = TimeLine_KeyAt(*GadgetData, *Event\MouseX, *Event\MouseY, @Summary)
+						*Block = TimeLine_HitTest(*GadgetData, *Event\MouseX, *Event\MouseY, @Hit)
+						X = -1
+						If *Block And Hit\Header
+							X = TimeLine_FoldX(*GadgetData, *Block)
+						EndIf
 						
-						If *Key ;{ A key takes the click before the block it sits in
+						If X > -1 And *Event\MouseX >= X And *Event\MouseX < X + #TimeLine_Fold_Size + 4 ;{ The block's own fold
+							*Block\Folded = Bool(Not *Block\Folded)
+							TimeLine_RefreshBands(*GadgetData)
+							PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_TimeLineBlockFold, *Block)
+							;}
+						ElseIf *Key ;{ A key takes the click before the block it sits in
 							TimeLine_ClearSelection(*GadgetData)
 							
 							If \OriginalVT\GetGadgetAttribute(\this, #PB_Canvas_Modifiers) & #Modifier_Shortcut
@@ -2259,6 +2974,9 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 								EndIf
 							ElseIf Not *Key\Selected
 								Changed = TimeLine_SelectKey(*GadgetData, *Key, #False)
+								If Summary
+									TimeLine_SelectSummary(*GadgetData, *Key)
+								EndIf
 							EndIf
 							
 							If Changed
@@ -2406,11 +3124,15 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 					\DragState = #Drag_None
 					\RedrawBody = #True
 					\RedrawList = #True
+					Moved = \State
 					\State = Clamp(\ReorderPosition, 0, ListSize(\Lines()) - 1)
 					\ReorderPosition = -1
 					
 					TimeLine_VerticalFocus(*GadgetData)
 					PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #PB_EventType_Change)
+					If Moved <> \State
+						PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_TimeLineLineMove, Moved)
+					EndIf
 					;}
 				ElseIf \String\Selecting ;{
 					*Event\MouseX - \String\OriginX
@@ -2421,8 +3143,11 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 				;}
 			Case #LeftDoubleClick ;{
 				If *Event\MouseX > #TimeLine_List_Width And *Event\MouseY > #TimeLine_Header_Height
+					*Key = TimeLine_KeyAt(*GadgetData, *Event\MouseX, *Event\MouseY)
 					*Block = TimeLine_BlockAt(*GadgetData, *Event\MouseX, *Event\MouseY)
-					If *Block
+					If *Key
+						PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_TimeLineKeyEdit, *Key)
+					ElseIf *Block
 						PostEvent(#PB_Event_Gadget, \ParentWindow, \Gadget, #EventType_TimeLineBlockEdit, *Block)
 					EndIf
 				EndIf
@@ -2584,6 +3309,7 @@ Procedure TimeLine_RemoveItem(*This.PB_Gadget, Position.l)
 		Wend
 		
 		SelectElement(\Lines(), Position)
+		TimeLine_DropBlockKeys(*GadgetData, #Null, @\Lines())
 		DeleteElement(\Lines())
 		
 		\State = IndexAfterRemove(\State, Position)
@@ -2644,6 +3370,7 @@ Procedure TimeLine_ClearItems(*this.PB_Gadget)
 		\State = -1
 		\HoverItem = -1
 		\HoverBlock = #Null
+		\HoverKey = #Null
 		\DragParent = #Null
 		\FirstDisplayedLine = 0
 		
@@ -2673,7 +3400,7 @@ Procedure TimeLine_SetItemState(*this.PB_Gadget, Position.l, State.l)
 EndProcedure
 
 Procedure TimeLine_GetItemAttribute(*this.PB_Gadget, Position.l, Attribute.l)
-	Protected *GadgetData.TimeLineData = *this\vt
+	Protected *GadgetData.TimeLineData = *this\vt, Result
 	
 	With *GadgetData
 		If Position > -1 And SelectElement(\Lines(), Position)
@@ -2681,9 +3408,15 @@ Procedure TimeLine_GetItemAttribute(*this.PB_Gadget, Position.l, Attribute.l)
 				Case #Attribute_TimeLine_Folded
 					ProcedureReturn Bool(\Lines()\Fold = #TimeLine_Folded)
 				Case #Attribute_TimeLine_SubRows
-					ProcedureReturn \Lines()\SubRows
+					Result = \Lines()\SubRows
+					ForEach \Lines()\MediaBlocks()
+						Result = Max(Result, ListSize(\Lines()\MediaBlocks()\Rows()) * Bool(Not \Lines()\MediaBlocks()\Folded) + Bool(ListSize(\Lines()\MediaBlocks()\Rows()) And \Lines()\MediaBlocks()\Container))
+					Next
+					ProcedureReturn Result
 				Case #Attribute_TimeLine_BlockCount
 					ProcedureReturn ListSize(\Lines()\MediaBlocks())
+				Case #Attribute_TimeLine_Indent
+					ProcedureReturn \Lines()\Indent
 			EndSelect
 		EndIf
 	EndWith
@@ -2697,26 +3430,56 @@ Procedure TimeLine_SetItemAttribute(*this.PB_Gadget, Position.l, Attribute.l, Va
 	TimeLine_EndEdit(*GadgetData, #True)
 	
 	With *GadgetData
-		If Attribute <> #Attribute_TimeLine_Folded Or Position < 0 Or Not SelectElement(\Lines(), Position)
-			ProcedureReturn #False
-		ElseIf Not \Lines()\Fold					; nothing under it to hide, so nothing to fold
+		If Position < 0 Or Not SelectElement(\Lines(), Position)
 			ProcedureReturn #False
 		EndIf
 		
-		If Value
-			\Lines()\Fold = #TimeLine_Folded
-		Else
-			\Lines()\Fold = #TimeLine_Unfolded
-		EndIf
+		Select Attribute
+			Case #Attribute_TimeLine_Folded
+				If Not \Lines()\Fold					; nothing under it to hide, so nothing to fold
+					ProcedureReturn #False
+				ElseIf Value
+					\Lines()\Fold = #TimeLine_Folded
+				Else
+					\Lines()\Fold = #TimeLine_Unfolded
+				EndIf
+				
+				TimeLine_LayoutLines(*GadgetData)
+				TimeLine_FirstDisplayed(*GadgetData)
+				\RedrawBody = #True
+				
+			Case #Attribute_TimeLine_Indent
+				\Lines()\Indent = Clamp(Value, 0, 8)
+				\Lines()\Text\Width = #TimeLine_List_Width - #TimeLine_List_TextIndent - #TimeLine_List_TextMargin - \Lines()\Indent * #TimeLine_List_IndentWidth
+				PrepareVectorTextBlock(@\Lines()\Text)
+				
+			Default
+				ProcedureReturn #False
+		EndSelect
 		
-		TimeLine_LayoutLines(*GadgetData)
-		TimeLine_FirstDisplayed(*GadgetData)
 		\RedrawList = #True
-		\RedrawBody = #True
 		TimeLine_Draw(*GadgetData)
 	EndWith
 	
 	ProcedureReturn #True
+EndProcedure
+
+Procedure TimeLine_GetItemData(*this.PB_Gadget, Position.l)
+	Protected *GadgetData.TimeLineData = *this\vt
+	
+	If Position > -1 And SelectElement(*GadgetData\Lines(), Position)
+		ProcedureReturn *GadgetData\Lines()\Data
+	EndIf
+	
+	ProcedureReturn 0
+EndProcedure
+
+Procedure TimeLine_SetItemData(*this.PB_Gadget, Position.l, *Data)
+	Protected *GadgetData.TimeLineData = *this\vt
+	
+	If Position > -1 And SelectElement(*GadgetData\Lines(), Position)
+		*GadgetData\Lines()\Data = *Data
+	EndIf
 EndProcedure
 
 Procedure TimeLine_SetState(*this.PB_Gadget, State)
@@ -2750,7 +3513,7 @@ Procedure.i AddMediaBlock(Gadget, Line, Position, Duration, Text.s, Color = 0, I
 		LastElement(\Blocks())
 		*NewBlock = AddElement(\Blocks())
 		*NewBlock\Text = Text
-		*NewBlock\Postion = Max(Position, 0)
+		*NewBlock\Postion = Position
 		*NewBlock\Duration = Max(Duration, 1)
 		*NewBlock\Icon = Icon
 		*NewBlock\Data = *Data
@@ -2765,13 +3528,14 @@ Procedure.i AddMediaBlock(Gadget, Line, Position, Duration, Text.s, Color = 0, I
 			*NewBlock\Parent = *Owner
 			TimeLine_SortChild(*Owner, *NewBlock)
 		Else
+			*NewBlock\Postion = Max(Position, 0)
 			*NewBlock\ParentLine = @\Lines()
 			TimeLine_FitBlock(*GadgetData, *NewBlock)
 			TimeLine_SortBlock(@\Lines(), *NewBlock)
 			TimeLine_ExtendDuration(*GadgetData, *NewBlock\Postion + *NewBlock\Duration)
 		EndIf
 		
-		\RedrawBody = #True
+		TimeLine_RefreshBands(*GadgetData)
 		TimeLine_Draw(*GadgetData)
 	EndWith
 	
@@ -2800,7 +3564,7 @@ EndProcedure
 Procedure MoveMediaBlock(Gadget, *Block.TimeLine_Block, Line, Position, *Parent = 0)
 	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Owner.TimeLine_Block = *Parent
 	
-	If Not *this Or Not *Block Or *Block = *Owner
+	If Not *this Or Not *Block Or TimeLine_IsWithin(*Owner, *Block)
 		ProcedureReturn #False
 	EndIf
 	
@@ -2810,7 +3574,7 @@ Procedure MoveMediaBlock(Gadget, *Block.TimeLine_Block, Line, Position, *Parent 
 		If *Owner
 			TimeLine_DetachBlock(*GadgetData, *Block)
 			*Block\Parent = *Owner
-			*Block\Postion = Max(Position, 0)
+			*Block\Postion = Position
 			TimeLine_SortChild(*Owner, *Block)
 		Else
 			If Line < 0 Or Not SelectElement(\Lines(), Line)
@@ -2833,59 +3597,52 @@ Procedure MoveMediaBlock(Gadget, *Block.TimeLine_Block, Line, Position, *Parent 
 	ProcedureReturn #True
 EndProcedure
 
+Procedure TimeLine_Respan(*GadgetData.TimeLineData, *Block.TimeLine_Block, Position, Duration)
+	If *Block\Parent
+		*Block\Postion = Position
+	Else
+		*Block\Postion = Max(Position, 0)
+	EndIf
+	*Block\Duration = Max(Duration, 1)
+	TimeLine_FitBlock(*GadgetData, *Block)
+EndProcedure
+
+Procedure TimeLine_Resort(*GadgetData.TimeLineData, *Block.TimeLine_Block)
+	If *Block\Parent
+		TimeLine_SortChild(*Block\Parent, *Block)
+	ElseIf *Block\ParentLine
+		TimeLine_SortBlock(*Block\ParentLine, *Block)
+		TimeLine_ExtendDuration(*GadgetData, *Block\Postion + *Block\Duration)
+	EndIf
+	
+	TimeLine_RefreshBands(*GadgetData)
+	TimeLine_Draw(*GadgetData)
+EndProcedure
+
 Procedure ResizeMediaBlock(Gadget, *Block.TimeLine_Block, Position, Duration)
-	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	Protected *this.PB_Gadget = IsGadget(Gadget)
 	
 	If Not *this Or Not *Block
 		ProcedureReturn #False
 	EndIf
 	
-	*GadgetData = *this\vt
-	
-	With *GadgetData
-		*Block\Postion = Max(Position, 0)
-		*Block\Duration = Max(Duration, 1)
-		TimeLine_FitBlock(*GadgetData, *Block)
-		
-		If *Block\Parent
-			TimeLine_SortChild(*Block\Parent, *Block)
-		ElseIf *Block\ParentLine
-			TimeLine_SortBlock(*Block\ParentLine, *Block)
-			TimeLine_ExtendDuration(*GadgetData, *Block\Postion + *Block\Duration)
-		EndIf
-		
-		\RedrawBody = #True
-		TimeLine_Draw(*GadgetData)
-	EndWith
+	TimeLine_Respan(*this\vt, *Block, Position, Duration)
+	TimeLine_Resort(*this\vt, *Block)
 	
 	ProcedureReturn #True
 EndProcedure
 
 Procedure ScaleMediaBlockContents(Gadget, *Block.TimeLine_Block, Position, Duration)
-	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, Old
+	Protected *this.PB_Gadget = IsGadget(Gadget), Old
 	
 	If Not *this Or Not *Block
 		ProcedureReturn #False
 	EndIf
 	
-	*GadgetData = *this\vt
 	Old = *Block\Duration
-	*Block\Postion = Max(Position, 0)
-	*Block\Duration = Max(Duration, 1)
-	TimeLine_FitBlock(*GadgetData, *Block)
+	TimeLine_Respan(*this\vt, *Block, Position, Duration)
 	TimeLine_ScaleContents(*Block, Old, *Block\Duration)
-	
-	With *GadgetData
-		If *Block\Parent
-			TimeLine_SortChild(*Block\Parent, *Block)
-		ElseIf *Block\ParentLine
-			TimeLine_SortBlock(*Block\ParentLine, *Block)
-			TimeLine_ExtendDuration(*GadgetData, *Block\Postion + *Block\Duration)
-		EndIf
-		
-		\RedrawBody = #True
-		TimeLine_Draw(*GadgetData)
-	EndWith
+	TimeLine_Resort(*this\vt, *Block)
 	
 	ProcedureReturn #True
 EndProcedure
@@ -2933,6 +3690,15 @@ Procedure.i GetMediaBlockAttribute(Gadget, *Block.TimeLine_Block, Attribute)
 						EndIf
 					Next
 				EndIf
+			Case #Attribute_MediaBlock_Folded
+				Result = *Block\Folded
+			Case #Attribute_MediaBlock_RowCount
+				Result = ListSize(*Block\Rows())
+			Case #Attribute_MediaBlock_Depth
+				While *Block\Parent
+					*Block = *Block\Parent
+					Result + 1
+				Wend
 		EndSelect
 	EndWith
 	
@@ -2975,7 +3741,20 @@ Procedure SetMediaBlockAttribute(Gadget, *Block.TimeLine_Block, Attribute, Value
 				
 				TimeLine_RefreshBands(*GadgetData)
 				;}
+			Case #Attribute_MediaBlock_Folded ;{
+				If Bool(Value) = *Block\Folded
+					ProcedureReturn #True
+				EndIf
+				
+				*Block\Folded = Bool(Value)
+				
+				TimeLine_RefreshBands(*GadgetData)
+				;}
 			Case #Attribute_MediaBlock_Tracks ;{
+				If ListSize(*Block\Rows())
+					ProcedureReturn #False
+				EndIf
+				
 				*Block\Tracks = Value & ((1 << #__TimeLine_Track_Count) - 1)
 				
 				For Track = 0 To #__TimeLine_Track_Count - 1
@@ -3137,7 +3916,7 @@ EndProcedure
 Procedure.i AddMediaBlockKey(Gadget, *Block.TimeLine_Block, Track, Time, Value.d = 0)
 	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Key.TimeLine_Key
 	
-	If Not *this Or Not *Block Or Track < 0 Or Track >= #__TimeLine_Track_Count
+	If Not *this Or Not *Block Or Track < 0 Or Track >= #__TimeLine_Track_Count Or ListSize(*Block\Rows())
 		ProcedureReturn #Null
 	EndIf
 	
@@ -3185,14 +3964,26 @@ Procedure RemoveMediaBlockKey(Gadget, *Key.TimeLine_Key)
 		*GadgetData\HoverKey = #Null
 	EndIf
 	
-	ChangeCurrentElement(*Block\Keys(), *Key)
-	DeleteElement(*Block\Keys())
-	
-	If Not TimeLine_TrackUsed(*Block, Track)		; the row goes with the last key on it
-		*Block\Tracks & ~(1 << Track)
+	If *Key\Row
+		ChangeCurrentElement(*Key\Row\Keys(), *Key)
+		DeleteElement(*Key\Row\Keys())
+	ElseIf *Key\Marker And *Block
+		ChangeCurrentElement(*Block\Markers(), *Key)
+		DeleteElement(*Block\Markers())
+	ElseIf *Key\Marker
+		ChangeCurrentElement(*Key\Line\Markers(), *Key)
+		DeleteElement(*Key\Line\Markers())
+	Else
+		ChangeCurrentElement(*Block\Keys(), *Key)
+		DeleteElement(*Block\Keys())
+		
+		If Not TimeLine_TrackUsed(*Block, Track)		; the row goes with the last key on it
+			*Block\Tracks & ~(1 << Track)
+			TimeLine_RefreshBands(*GadgetData)
+		EndIf
 	EndIf
 	
-	TimeLine_RefreshBands(*GadgetData)
+	*GadgetData\RedrawBody = #True
 	TimeLine_Draw(*GadgetData)
 	
 	ProcedureReturn #True
@@ -3207,7 +3998,7 @@ Procedure MoveMediaBlockKey(Gadget, *Key.TimeLine_Key, Time)
 	
 	*GadgetData = *this\vt
 	*Key\Time = Max(Time, 0)
-	TimeLine_SortKey(*Key\Block, *Key)
+	TimeLine_ResortKey(*Key)
 	
 	*GadgetData\RedrawBody = #True
 	TimeLine_Draw(*GadgetData)
@@ -3365,6 +4156,398 @@ Procedure.s GetTimeLineTrackName(Gadget, Track)
 	ProcedureReturn *GadgetData\TrackName[Track]
 EndProcedure
 
+;- Rows
+Procedure.i AddMediaBlockRow(Gadget, *Block.TimeLine_Block, Text.s, Id = 0, Position = -1)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Row.TimeLine_Row
+	
+	If Not *this Or Not *Block Or ListSize(*Block\Keys()) Or *Block\Tracks
+		ProcedureReturn #Null
+	EndIf
+	
+	*GadgetData = *this\vt
+	
+	If Position > -1 And SelectElement(*Block\Rows(), Position)
+		*Row = InsertElement(*Block\Rows())
+	Else
+		LastElement(*Block\Rows())
+		*Row = AddElement(*Block\Rows())
+	EndIf
+	
+	*Row\Text = Text
+	*Row\Id = Id
+	*Row\Block = *Block
+	
+	TimeLine_RefreshBands(*GadgetData)
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn *Row
+EndProcedure
+
+Procedure RemoveMediaBlockRow(Gadget, *Row.TimeLine_Row)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Block.TimeLine_Block
+	
+	If Not *this Or Not *Row
+		ProcedureReturn #False
+	EndIf
+	
+	*GadgetData = *this\vt
+	*Block = *Row\Block
+	
+	ForEach *Row\Keys()
+		TimeLine_DeselectKey(*GadgetData, @*Row\Keys())
+		If *GadgetData\HoverKey = @*Row\Keys()
+			*GadgetData\HoverKey = #Null
+		EndIf
+	Next
+	
+	ChangeCurrentElement(*Block\Rows(), *Row)
+	DeleteElement(*Block\Rows())
+	
+	TimeLine_RefreshBands(*GadgetData)
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn #True
+EndProcedure
+
+Procedure.i CountMediaBlockRows(Gadget, *Block.TimeLine_Block)
+	If *Block
+		ProcedureReturn ListSize(*Block\Rows())
+	EndIf
+	
+	ProcedureReturn 0
+EndProcedure
+
+Procedure.i GetMediaBlockRow(Gadget, *Block.TimeLine_Block, Index)
+	If *Block And Index >= 0 And SelectElement(*Block\Rows(), Index)
+		ProcedureReturn @*Block\Rows()
+	EndIf
+	
+	ProcedureReturn #Null
+EndProcedure
+
+Procedure.i FindMediaBlockRow(Gadget, *Block.TimeLine_Block, Id)
+	If *Block
+		ForEach *Block\Rows()
+			If *Block\Rows()\Id = Id
+				ProcedureReturn @*Block\Rows()
+			EndIf
+		Next
+	EndIf
+	
+	ProcedureReturn #Null
+EndProcedure
+
+Procedure.s GetMediaBlockRowText(Gadget, *Row.TimeLine_Row)
+	If *Row
+		ProcedureReturn *Row\Text
+	EndIf
+	
+	ProcedureReturn ""
+EndProcedure
+
+Procedure SetMediaBlockRowText(Gadget, *Row.TimeLine_Row, Text.s)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If Not *this Or Not *Row
+		ProcedureReturn #False
+	EndIf
+	
+	*GadgetData = *this\vt
+	*Row\Text = Text
+	*GadgetData\RedrawList = #True
+	*GadgetData\RedrawBody = #True
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn #True
+EndProcedure
+
+Procedure.i GetMediaBlockRowAttribute(Gadget, *Row.TimeLine_Row, Attribute)
+	If Not *Row
+		ProcedureReturn 0
+	EndIf
+	
+	Select Attribute
+		Case #Attribute_MediaBlockRow_Id
+			ProcedureReturn *Row\Id
+		Case #Attribute_MediaBlockRow_Block
+			ProcedureReturn *Row\Block
+		Case #Attribute_MediaBlockRow_Index
+			ChangeCurrentElement(*Row\Block\Rows(), *Row)
+			ProcedureReturn ListIndex(*Row\Block\Rows())
+		Case #Attribute_MediaBlockRow_Color
+			If *Row\Color
+				ProcedureReturn RGB(Red(*Row\Color), Green(*Row\Color), Blue(*Row\Color))
+			EndIf
+		Case #Attribute_MediaBlockRow_KeyCount
+			ProcedureReturn ListSize(*Row\Keys())
+	EndSelect
+	
+	ProcedureReturn 0
+EndProcedure
+
+Procedure SetMediaBlockRowAttribute(Gadget, *Row.TimeLine_Row, Attribute, Value)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If Not *this Or Not *Row
+		ProcedureReturn #False
+	EndIf
+	
+	*GadgetData = *this\vt
+	
+	Select Attribute
+		Case #Attribute_MediaBlockRow_Id
+			*Row\Id = Value
+		Case #Attribute_MediaBlockRow_Color
+			If Value
+				*Row\Color = SetAlpha(Value, 255)
+			Else
+				*Row\Color = 0
+			EndIf
+		Default
+			ProcedureReturn #False
+	EndSelect
+	
+	*GadgetData\RedrawBody = #True
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn #True
+EndProcedure
+
+Procedure.i FindMediaBlockRowKey(Gadget, *Row.TimeLine_Row, Time)
+	If *Row
+		ForEach *Row\Keys()
+			If *Row\Keys()\Time = Time
+				ProcedureReturn @*Row\Keys()
+			EndIf
+		Next
+	EndIf
+	
+	ProcedureReturn #Null
+EndProcedure
+
+Procedure.i AddMediaBlockRowKey(Gadget, *Row.TimeLine_Row, Time, Value.d = 0)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Key.TimeLine_Key
+	
+	If Not *this Or Not *Row
+		ProcedureReturn #Null
+	EndIf
+	
+	*GadgetData = *this\vt
+	Time = Max(Time, 0)
+	*Key = FindMediaBlockRowKey(Gadget, *Row, Time)
+	
+	If Not *Key
+		LastElement(*Row\Keys())
+		*Key = AddElement(*Row\Keys())
+		*Key\Track = -1
+		*Key\Time = Time
+		*Key\Block = *Row\Block
+		*Key\Row = *Row
+		TimeLine_SortByTime(*Row\Keys(), *Key)
+	EndIf
+	
+	*Key\Value = Value
+	*GadgetData\RedrawBody = #True
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn *Key
+EndProcedure
+
+Procedure.i GetMediaBlockRowKey(Gadget, *Row.TimeLine_Row, Index)
+	If *Row And Index >= 0 And SelectElement(*Row\Keys(), Index)
+		ProcedureReturn @*Row\Keys()
+	EndIf
+	
+	ProcedureReturn #Null
+EndProcedure
+
+;- Markers
+Procedure.i AddTimeLineMarker(Gadget, Line, *Block.TimeLine_Block, Time, Text.s = "", Color = 0)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Key.TimeLine_Key
+	
+	If Not *this
+		ProcedureReturn #Null
+	EndIf
+	
+	*GadgetData = *this\vt
+	Time = Max(Time, 0)
+	
+	With *GadgetData
+		If *Block
+			LastElement(*Block\Markers())
+			*Key = AddElement(*Block\Markers())
+			*Key\Block = *Block
+		ElseIf Line > -1 And SelectElement(\Lines(), Line)
+			LastElement(\Lines()\Markers())
+			*Key = AddElement(\Lines()\Markers())
+			*Key\Line = @\Lines()
+			If Time > \Duration	; not >=: the last unit itself stretches nothing
+				TimeLine_ExtendDuration(*GadgetData, Time)
+			EndIf
+		Else
+			ProcedureReturn #Null
+		EndIf
+		
+		*Key\Marker = #True
+		*Key\Track = -1
+		*Key\Time = Time
+		*Key\Text = Text
+		If Color
+			*Key\Color = SetAlpha(Color, 255)
+		EndIf
+		TimeLine_ResortKey(*Key)
+		
+		\RedrawBody = #True
+		TimeLine_Draw(*GadgetData)
+	EndWith
+	
+	ProcedureReturn *Key
+EndProcedure
+
+Procedure.i CountTimeLineMarkers(Gadget, Line, *Block.TimeLine_Block = 0)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If *Block
+		ProcedureReturn ListSize(*Block\Markers())
+	ElseIf *this
+		*GadgetData = *this\vt
+		If Line > -1 And SelectElement(*GadgetData\Lines(), Line)
+			ProcedureReturn ListSize(*GadgetData\Lines()\Markers())
+		EndIf
+	EndIf
+	
+	ProcedureReturn 0
+EndProcedure
+
+Procedure.i GetTimeLineMarker(Gadget, Line, *Block.TimeLine_Block, Index)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If Index < 0
+		ProcedureReturn #Null
+	ElseIf *Block
+		If SelectElement(*Block\Markers(), Index)
+			ProcedureReturn @*Block\Markers()
+		EndIf
+	ElseIf *this
+		*GadgetData = *this\vt
+		If Line > -1 And SelectElement(*GadgetData\Lines(), Line) And SelectElement(*GadgetData\Lines()\Markers(), Index)
+			ProcedureReturn @*GadgetData\Lines()\Markers()
+		EndIf
+	EndIf
+	
+	ProcedureReturn #Null
+EndProcedure
+
+Procedure.i GetMediaBlockKeyAttribute(Gadget, *Key.TimeLine_Key, Attribute)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData, *Line.TimeLine_Line, Result
+	
+	If Not *this Or Not *Key
+		ProcedureReturn 0
+	EndIf
+	
+	*GadgetData = *this\vt
+	
+	Select Attribute
+		Case #Attribute_MediaBlockKey_Time
+			Result = *Key\Time
+		Case #Attribute_MediaBlockKey_AbsoluteTime
+			Result = *Key\Time
+			If *Key\Block
+				Result + TimeLine_BlockStart(*Key\Block)
+			EndIf
+		Case #Attribute_MediaBlockKey_Data
+			Result = *Key\Data
+		Case #Attribute_MediaBlockKey_Shape
+			Result = *Key\Shape
+		Case #Attribute_MediaBlockKey_Color
+			If *Key\Color
+				Result = RGB(Red(*Key\Color), Green(*Key\Color), Blue(*Key\Color))
+			EndIf
+		Case #Attribute_MediaBlockKey_Selected
+			Result = *Key\Selected
+		Case #Attribute_MediaBlockKey_Block
+			Result = *Key\Block
+		Case #Attribute_MediaBlockKey_Row
+			Result = *Key\Row
+		Case #Attribute_MediaBlockKey_Track
+			Result = *Key\Track
+		Case #Attribute_MediaBlockKey_Marker
+			Result = *Key\Marker
+		Case #Attribute_MediaBlockKey_Line
+			Result = -1
+			*Line = *Key\Line
+			If *Key\Block
+				*Line = *Key\Block\OwnerLine
+			EndIf
+			ForEach *GadgetData\Lines()
+				If @*GadgetData\Lines() = *Line
+					Result = ListIndex(*GadgetData\Lines())
+					Break
+				EndIf
+			Next
+	EndSelect
+	
+	ProcedureReturn Result
+EndProcedure
+
+Procedure SetMediaBlockKeyAttribute(Gadget, *Key.TimeLine_Key, Attribute, Value)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If Not *this Or Not *Key
+		ProcedureReturn #False
+	EndIf
+	
+	*GadgetData = *this\vt
+	
+	Select Attribute
+		Case #Attribute_MediaBlockKey_Time
+			ProcedureReturn MoveMediaBlockKey(Gadget, *Key, Value)
+		Case #Attribute_MediaBlockKey_Selected
+			ProcedureReturn SetMediaBlockKeySelected(Gadget, *Key, Value)
+		Case #Attribute_MediaBlockKey_Data
+			*Key\Data = Value
+			ProcedureReturn #True
+		Case #Attribute_MediaBlockKey_Shape
+			*Key\Shape = Clamp(Value, #TimeLine_Key_Linear, #TimeLine_Key_Curve)
+		Case #Attribute_MediaBlockKey_Color
+			If Value
+				*Key\Color = SetAlpha(Value, 255)
+			Else
+				*Key\Color = 0
+			EndIf
+		Default
+			ProcedureReturn #False
+	EndSelect
+	
+	*GadgetData\RedrawBody = #True
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn #True
+EndProcedure
+
+Procedure.s GetMediaBlockKeyText(Gadget, *Key.TimeLine_Key)
+	If *Key
+		ProcedureReturn *Key\Text
+	EndIf
+	
+	ProcedureReturn ""
+EndProcedure
+
+Procedure SetMediaBlockKeyText(Gadget, *Key.TimeLine_Key, Text.s)
+	Protected *this.PB_Gadget = IsGadget(Gadget), *GadgetData.TimeLineData
+	
+	If Not *this Or Not *Key
+		ProcedureReturn #False
+	EndIf
+	
+	*GadgetData = *this\vt
+	*Key\Text = Text
+	*GadgetData\RedrawBody = #True
+	TimeLine_Draw(*GadgetData)
+	
+	ProcedureReturn #True
+EndProcedure
+
 ;- Gadget attributes
 Procedure TimeLine_GetAttribute(*This.PB_Gadget, Attribute)
 	Protected *GadgetData.TimeLineData = *this\vt, Result
@@ -3383,6 +4566,12 @@ Procedure TimeLine_GetAttribute(*This.PB_Gadget, Attribute)
 				Result = \PlayerPosition
 			Case #Attribute_TimeLine_HoverItem
 				Result = \HoverItem
+			Case #Attribute_TimeLine_FitZoom
+				For Result = #__TimeLine_Zoom_Count - 1 To 1 Step -1
+					If \Duration * TimeLine_ZoomLevel(Result) <= \BodyWidth - #TimeLine_TrackBarThickness - 4
+						Break
+					EndIf
+				Next
 			Default
 				Result = Default_GetAttribute(*This, Attribute)
 		EndSelect
@@ -3517,6 +4706,8 @@ Procedure TimeLine_Meta(*GadgetData.TimeLineData, *ThemeData, Gadget, x, y, Widt
 		\VT\SetGadgetItemState = @TimeLine_SetItemState()
 		\VT\GetGadgetItemAttribute2 = @TimeLine_GetItemAttribute()
 		\VT\SetGadgetItemAttribute2 = @TimeLine_SetItemAttribute()
+		\VT\GetGadgetItemData = @TimeLine_GetItemData()
+		\VT\SetGadgetItemData = @TimeLine_SetItemData()
 		\VT\GetGadgetAttribute = @TimeLine_GetAttribute()
 		\VT\SetGadgetAttribute = @TimeLine_SetAttribute()
 		\VT\ResizeGadget = @TimeLine_Resize()

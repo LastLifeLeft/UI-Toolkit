@@ -142,9 +142,11 @@
 			#Attribute_TimeLine_Scroll				; TimeLine gadget: leftmost visible time unit (read/write)
 			#Attribute_TimeLine_PlayerPosition		; TimeLine gadget: the playhead, in time units (read/write)
 			#Attribute_TimeLine_HoverItem			; TimeLine gadget: line under the pointer, -1 for none (read only)
+			#Attribute_TimeLine_FitZoom				; TimeLine gadget: the closest zoom rung that still shows the whole duration (read only)
 			#Attribute_TimeLine_Folded				; TimeLine item: sub-rows hidden; a line with none never folds (read/write)
 			#Attribute_TimeLine_SubRows				; TimeLine item: bands the line grows by when unfolded (read only)
 			#Attribute_TimeLine_BlockCount			; TimeLine item: blocks sitting on the line (read only)
+			#Attribute_TimeLine_Indent				; TimeLine item: steps its label is indented by, 0 to 8 (read/write)
 			
 			#Attribute_MediaBlock_Position			; media block: start, relative to its parent block when it has one (read/write)
 			#Attribute_MediaBlock_AbsolutePosition	; media block: start on the timeline itself (read only)
@@ -158,6 +160,27 @@
 			#Attribute_MediaBlock_ChildCount		; media block: children it holds (read only)
 			#Attribute_MediaBlock_Line				; media block: index of the line it sits on, -1 when it is a child (read only)
 			#Attribute_MediaBlock_Tracks			; media block: bitmask of the tracks it animates, so 1 << #TimeLine_Track_X (read/write). Adding a key sets its bit, removing the last key on a track clears it.
+			#Attribute_MediaBlock_Folded			; media block: its own rows merged into one strip along its bar (read/write)
+			#Attribute_MediaBlock_RowCount			; media block: rows of its own, 0 for a block on the six tracks (read only)
+			#Attribute_MediaBlock_Depth				; media block: 0 on a line, 1 inside a container, 2 inside that one's... (read only)
+
+			#Attribute_MediaBlockRow_Id				; media block row: the caller's own value (read/write)
+			#Attribute_MediaBlockRow_Block			; media block row: the block it belongs to (read only)
+			#Attribute_MediaBlockRow_Index			; media block row: its place among the block's rows (read only)
+			#Attribute_MediaBlockRow_Color			; media block row: its keys' colour, 0 for the theme's (read/write)
+			#Attribute_MediaBlockRow_KeyCount		; media block row: keys on it (read only)
+
+			#Attribute_MediaBlockKey_Time			; media block key or marker: its time, relative to its block; a line marker's is absolute (read/write)
+			#Attribute_MediaBlockKey_AbsoluteTime	; media block key or marker: its time on the timeline itself (read only)
+			#Attribute_MediaBlockKey_Data			; media block key or marker: the caller's own value (read/write)
+			#Attribute_MediaBlockKey_Shape			; media block key: #TimeLine_Key_Linear, _Held or _Curve (read/write)
+			#Attribute_MediaBlockKey_Color			; media block key or marker: 0 for the theme's (read/write)
+			#Attribute_MediaBlockKey_Selected		; media block key or marker: part of the key selection (read/write)
+			#Attribute_MediaBlockKey_Block			; media block key or marker: the block it belongs to, 0 for a line's marker (read only)
+			#Attribute_MediaBlockKey_Row			; media block key: the row it sits on, 0 on one of the six tracks or for a marker (read only)
+			#Attribute_MediaBlockKey_Track			; media block key: its #TimeLine_Track_*, -1 on a row or for a marker (read only)
+			#Attribute_MediaBlockKey_Marker			; media block key: #True for a marker (read only)
+			#Attribute_MediaBlockKey_Line			; media block key or marker: index of the line it shows on (read only)
 		CompilerEndIf
 		
 		CompilerIf Defined(EnableSequencer, #PB_Module)
@@ -220,6 +243,12 @@
 		
 		#TimeLine_Track_Content = #__TimeLine_Track_Count	; the children band - it holds blocks rather than keys, but names and folds like a track
 		#__TimeLine_Band_Count = #__TimeLine_Track_Count + 1
+
+		Enumeration ; TimeLine key shapes
+			#TimeLine_Key_Linear				; a diamond
+			#TimeLine_Key_Held					; a square: the value holds until the next key
+			#TimeLine_Key_Curve					; a disc: eased, or following a curve
+		EndEnumeration
 	CompilerEndIf
 	
 	CompilerIf Defined(EnableSequencer, #PB_Module)
@@ -395,6 +424,9 @@
 			#EventType_TimeLineFold				; TimeLine: a line was folded or unfolded - EventData is its index
 			#EventType_TimeLineKeySelect		; TimeLine: the key selection changed
 			#EventType_TimeLineKeyChange		; TimeLine: the user retimed or deleted keys
+			#EventType_TimeLineKeyEdit			; TimeLine: a key or marker was double clicked - EventData is that key
+			#EventType_TimeLineBlockFold		; TimeLine: a block's own rows were folded or unfolded - EventData is that block
+			#EventType_TimeLineLineMove			; TimeLine: the user dragged a line elsewhere - EventData is where it was, GetGadgetState where it is
 		CompilerEndIf
 		
 		CompilerIf Defined(EnableSequencer, #PB_Module)
@@ -658,6 +690,25 @@
 		Declare.i SelectedMediaBlockKey(Gadget, Index = 0)
 		Declare.i CountSelectedMediaBlockKeys(Gadget)
 		Declare.s GetTimeLineTrackName(Gadget, Track)
+		Declare.i AddMediaBlockRow(Gadget, *Block, Text.s, Id = 0, Position = -1)	; one of the block's own attribute rows, Position -1 after the others; the row, 0 on failure or for a block keyed on the six tracks
+		Declare RemoveMediaBlockRow(Gadget, *Row)				; its keys go with it
+		Declare.i CountMediaBlockRows(Gadget, *Block)			; 0 for a block keyed on the six tracks
+		Declare.i GetMediaBlockRow(Gadget, *Block, Index)		; in the order they show
+		Declare.i FindMediaBlockRow(Gadget, *Block, Id)			; the first row with that caller id, 0 when there is none
+		Declare.s GetMediaBlockRowText(Gadget, *Row)			; the name it shows under
+		Declare SetMediaBlockRowText(Gadget, *Row, Text.s)		; its label, in the list and on its band
+		Declare.i GetMediaBlockRowAttribute(Gadget, *Row, Attribute)	; #Attribute_MediaBlockRow_*
+		Declare SetMediaBlockRowAttribute(Gadget, *Row, Attribute, Value)	; #Attribute_MediaBlockRow_Id or _Color
+		Declare.i AddMediaBlockRowKey(Gadget, *Row, Time, Value.d = 0)	; the new key, or the one already at that time revalued
+		Declare.i FindMediaBlockRowKey(Gadget, *Row, Time)		; the key at exactly that time, 0 when there is none
+		Declare.i GetMediaBlockRowKey(Gadget, *Row, Index)		; in time order
+		Declare.i AddTimeLineMarker(Gadget, Line, *Block, Time, Text.s = "", Color = 0)	; a moment with no length, on *Block (Time relative to it) or else on the line; a key handle, 0 on failure
+		Declare.i CountTimeLineMarkers(Gadget, Line, *Block = 0)	; the block's markers, or the line's own when *Block is 0
+		Declare.i GetTimeLineMarker(Gadget, Line, *Block, Index)	; in time order
+		Declare.i GetMediaBlockKeyAttribute(Gadget, *Key, Attribute)	; any key or marker
+		Declare SetMediaBlockKeyAttribute(Gadget, *Key, Attribute, Value)	; the read/write #Attribute_MediaBlockKey_*
+		Declare.s GetMediaBlockKeyText(Gadget, *Key)			; a marker's label
+		Declare SetMediaBlockKeyText(Gadget, *Key, Text.s)		; shown beside a marker's flag
 	CompilerEndIf
 	
 	; Sequencer
