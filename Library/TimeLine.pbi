@@ -865,7 +865,7 @@ Procedure TimeLine_ClearSelection(*GadgetData.TimeLineData)
 	With *GadgetData
 		ForEach \Selection()
 			\Selection()\Selected = #False
-			\Selection()\State = #Cold
+			\Selection()\State = Bool(\Selection() = \HoverBlock) * #Warm
 			\RedrawList = #True
 		Next
 		ClearList(\Selection())
@@ -897,7 +897,7 @@ Procedure TimeLine_Deselect(*GadgetData.TimeLineData, *Block.TimeLine_Block)
 		ForEach \Selection()
 			If \Selection() = *Block
 				*Block\Selected = #False
-				*Block\State = #Cold
+				*Block\State = Bool(*Block = \HoverBlock) * #Warm
 				DeleteElement(\Selection())
 				\RedrawList = #True
 				ProcedureReturn #True
@@ -2749,6 +2749,9 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 					
 					If \Action > #TimeLine_Action_None ;{ A body action outruns every hover test
 						Cursor = TimeLine_Handle_BodyMove(*GadgetData, *Event\MouseX, *Event\MouseY)
+						If \Action <> #TimeLine_Action_BlockDrag	; only a block drag leaves its line
+							HoverItem = \HoverItem
+						EndIf
 						;}
 					ElseIf *Event\MouseX > #TimeLine_List_Width ;{ Header, body and their bars
 						If \VisibleVerticalScrollBar And (*Event\MouseX > \VScrollBar\OriginX Or \VScrollBar\Drag = #True) And *Event\MouseY > #TimeLine_Header_Height
@@ -3088,6 +3091,13 @@ Procedure TimeLine_EventHandler(*GadgetData.TimeLineData, *Event.Event)
 					\Action = #TimeLine_Action_None
 					\DropLine = -1
 					\RedrawBody = #True
+
+					If *Event\MouseX >= 0 And *Event\MouseY >= 0 And *Event\MouseX < \Width And *Event\MouseY < \Height	; the hover was frozen during the drag
+						*Event\EventType = #MouseMove
+					Else
+						*Event\EventType = #MouseLeave
+					EndIf
+					TimeLine_EventHandler(*GadgetData, *Event)
 					;}
 				ElseIf \VScrollBar\MouseState ;{
 					\RedrawBody + ScrollBar_EventHandler(\VScrollBar, *Event)
